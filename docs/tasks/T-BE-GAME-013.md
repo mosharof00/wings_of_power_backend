@@ -51,3 +51,4 @@ Assign a jersey number when a match is seated, and emit one intro sequence befor
   - There is no `match:intro` event. `match:start` goes straight to the countdown (GW:613-645), and the reconnect snapshot has no intro.
   - **Bug:** jersey numbers restart at 1 on each team (`matchmaking.service.ts:212, 230`). A 1v1 gives both players #1, a 5v5 has 1-5 twice, and practice gives the human and the bot both #1 (118, 126). The spec needs numbers unique within the match. `match:found` has no `jerseyNumber`.
   - The `jersey_number` column exists (`schema.prisma:828`), and the snapshot carries it (GW:1855, 1869).
+  - 2026-12-15: the jersey half is done in T-BE-040 (unique numbers) and T-BE-042 (`match:found` carries `jerseyNumber`). Still open here: `match:intro` and the intro sequence.

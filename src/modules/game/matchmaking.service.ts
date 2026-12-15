@@ -9,6 +9,8 @@ export interface MatchTeamMember {
   nickname: string | null;
   avatarUrl: string | null;
   heroId: string | null;
+  /** Same number as the GameParticipant row: unique in the match (REALTIME.md). */
+  jerseyNumber: number;
 }
 
 export interface MatchFoundTeam {
@@ -181,6 +183,9 @@ export class MatchmakingService {
     const half = Math.floor(shuffled.length / 2);
     const teamACandidates = shuffled.slice(0, half);
     const teamBCandidates = shuffled.slice(half);
+    // Unique in the match: Team A 1…n, then Team B (T-BE-040, REALTIME.md).
+    const jerseyFor = (team: 'A' | 'B', index: number) =>
+      team === 'A' ? index + 1 : teamACandidates.length + index + 1;
 
     const { match, teamA, teamB } = await this.prisma.$transaction(
       async (tx) => {
@@ -215,7 +220,7 @@ export class MatchmakingService {
         const teamA = match.teams.find((t) => t.label === 'Team A')!;
         const teamB = match.teams.find((t) => t.label === 'Team B')!;
 
-        // Create participants for Team A
+        // Create participants for Team A (jersey numbers: see jerseyFor)
         for (let i = 0; i < teamACandidates.length; i++) {
           const c = teamACandidates[i];
           const u = userMap.get(c.userId);
@@ -225,7 +230,7 @@ export class MatchmakingService {
               team_id: teamA.id,
               user_id: c.userId,
               is_bot: false,
-              jersey_number: i + 1,
+              jersey_number: jerseyFor('A', i),
               hero_id: u?.selected_hero_id ?? null,
               is_connected: true,
               power_used: false,
@@ -243,7 +248,7 @@ export class MatchmakingService {
               team_id: teamB.id,
               user_id: c.userId,
               is_bot: false,
-              jersey_number: teamACandidates.length + i + 1,
+              jersey_number: jerseyFor('B', i),
               hero_id: u?.selected_hero_id ?? null,
               is_connected: true,
               power_used: false,
@@ -275,26 +280,28 @@ export class MatchmakingService {
         {
           id: teamA.id,
           label: 'Team A',
-          members: teamACandidates.map((c) => {
+          members: teamACandidates.map((c, i) => {
             const u = userMap.get(c.userId);
             return {
               userId: c.userId,
               nickname: u?.nickname ?? null,
               avatarUrl: u?.avatar_url ?? null,
               heroId: u?.selected_hero_id ?? null,
+              jerseyNumber: jerseyFor('A', i),
             };
           }),
         },
         {
           id: teamB.id,
           label: 'Team B',
-          members: teamBCandidates.map((c) => {
+          members: teamBCandidates.map((c, i) => {
             const u = userMap.get(c.userId);
             return {
               userId: c.userId,
               nickname: u?.nickname ?? null,
               avatarUrl: u?.avatar_url ?? null,
               heroId: u?.selected_hero_id ?? null,
+              jerseyNumber: jerseyFor('B', i),
             };
           }),
         },

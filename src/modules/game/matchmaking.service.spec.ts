@@ -169,6 +169,19 @@ describe('MatchmakingService', () => {
         .sort();
       expect(oneVOneNumbers).toEqual([1, 2]);
 
+      // T-BE-042: match:found carries the same numbers as the saved rows
+      const savedByUser = new Map(
+        prisma.gameParticipant.create.mock.calls.map((call: any[]) => [
+          call[0].data.user_id,
+          call[0].data.jersey_number,
+        ]),
+      );
+      for (const member of allMembers) {
+        expect(member.jerseyNumber).toBe(savedByUser.get(member.userId));
+      }
+      expect(teamA?.members[0].jerseyNumber).toBe(1);
+      expect(teamB?.members[0].jerseyNumber).toBe(2);
+
       // Check DB calls
       expect(prisma.gameMatch.create).toHaveBeenCalledWith({
         data: {
@@ -257,6 +270,24 @@ describe('MatchmakingService', () => {
         .map((call: any[]) => call[0].data.jersey_number)
         .sort((a: number, b: number) => a - b);
       expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+      // T-BE-042: payload numbers match the saved rows, 1-5 then 6-10
+      const saved = new Map(
+        prisma.gameParticipant.create.mock.calls.map((call: any[]) => [
+          call[0].data.user_id,
+          call[0].data.jersey_number,
+        ]),
+      );
+      const payloadMembers = result!.teams.flatMap((t) => t.members);
+      for (const member of payloadMembers) {
+        expect(member.jerseyNumber).toBe(saved.get(member.userId));
+      }
+      expect(result!.teams[0].members.map((m) => m.jerseyNumber)).toEqual([
+        1, 2, 3, 4, 5,
+      ]);
+      expect(result!.teams[1].members.map((m) => m.jerseyNumber)).toEqual([
+        6, 7, 8, 9, 10,
+      ]);
     });
   });
 
