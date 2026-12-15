@@ -18,7 +18,7 @@ export class MailProcessor extends WorkerHost {
   }
 
   @OnWorkerEvent('completed')
-  onCompleted(job: Job, result: any) {
+  onCompleted(job: Job) {
     this.logger.log(`Job ${job.id} with name ${job.name} completed`);
   }
 

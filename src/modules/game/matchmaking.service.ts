@@ -1,7 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { MatchMode, MatchPhase, TicketStatus } from 'prisma/generated/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { QueuedPlayer, QueueService } from './queue.service';
+import { TimerConfigService } from './timer-config.service';
 
 export interface MatchTeamMember {
   userId: string;
@@ -27,6 +28,7 @@ export class MatchmakingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly queueService: QueueService,
+    @Optional() private readonly timerConfig?: TimerConfigService,
   ) {}
 
   getRequiredPlayerCount(mode: MatchMode): number {
@@ -89,12 +91,14 @@ export class MatchmakingService {
     schoolId: string,
     heroId?: string | null,
   ): Promise<{ matchId: string; ticketId: string }> {
+    const timerFields = await this.timerFields(schoolId, [userId]);
     const match = await this.prisma.$transaction(async (tx) => {
       const game = await tx.gameMatch.create({
         data: {
           school_id: schoolId,
           phase: MatchPhase.COUNTDOWN,
           mode: MatchMode.SINGLE,
+          ...timerFields,
           teams: {
             create: ['Team A', 'Team B'].map((label) => ({
               label,
@@ -123,7 +127,7 @@ export class MatchmakingService {
             match_id: game.id,
             team_id: botTeam.id,
             is_bot: true,
-            jersey_number: 1,
+            jersey_number: 2,
             is_connected: true,
             power_used: false,
           },
@@ -140,6 +144,16 @@ export class MatchmakingService {
       return { matchId: game.id, ticketId: ticket.id };
     });
     return match;
+  }
+
+  /** D71: fix the youngest player's age-group timers onto the new match. */
+  private async timerFields(schoolId: string, userIds: string[]) {
+    if (!this.timerConfig) return {};
+    const { ageGroup, timers } = await this.timerConfig.resolveForUsers(
+      schoolId,
+      userIds,
+    );
+    return { timer_age_group: ageGroup, timers_json: { ...timers } };
   }
 
   private async createMatchFromCandidates(
@@ -160,6 +174,7 @@ export class MatchmakingService {
     const userMap = new Map(users.map((u) => [u.id, u]));
 
     const schoolId = candidates[0].schoolId ?? users[0]?.school_id ?? '';
+    const timerFields = await this.timerFields(schoolId, userIds);
 
     // Random 50/50 split for Team A and Team B
     const shuffled = [...candidates].sort(() => Math.random() - 0.5);
@@ -174,6 +189,7 @@ export class MatchmakingService {
             school_id: schoolId,
             mode,
             phase: MatchPhase.QUEUED,
+            ...timerFields,
             teams: {
               create: [
                 {
@@ -227,7 +243,7 @@ export class MatchmakingService {
               team_id: teamB.id,
               user_id: c.userId,
               is_bot: false,
-              jersey_number: i + 1,
+              jersey_number: teamACandidates.length + i + 1,
               hero_id: u?.selected_hero_id ?? null,
               is_connected: true,
               power_used: false,

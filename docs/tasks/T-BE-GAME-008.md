@@ -1,6 +1,6 @@
 # T-BE-GAME-008 — Finish the match and write kindness
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-008.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-007
@@ -50,4 +50,13 @@ After Q4 round-complete, emit `match:finished`, set the winner from the Vs score
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: FINISHED, `finished_at` and winner are saved (RS:1395-1402). `GAME_KINDNESS` exists. The leaderboard route exists (`src/modules/points/leaderboard.controller.ts`). Others get 403 on someone else's match. Bots get no ledger rows (RS:584).
+  - Missing: no kindness tie-break. The winner is decided by `score_baskets` only, and equal baskets give null (RS:1384-1392). D23 says only "a tie sends null". Logged in OPEN_QUESTIONS.
+  - Missing: the `match:finished` `kindness` payload is keyed by team id (RS:1416-1422), not per participant with user id, nickname, avatar and amount.
+  - Divergence: kindness ledger rows are written during Q2 (`submitQ2Answer`, RS:585-605) with `ref_type: 'GameRound'`, not at finish with `GameMatch`. Keep this: D19 says "kindness already ledgered stays" after a forfeit.
+  - Missing: `finishMatch` has no check against running twice, and `PointsLedger` has no unique constraint. Duplicates are prevented only by a findFirst inside the transaction (RS:591).
+  - **Bug:** the leaderboard sums `kindness_amount` from every source (`points.service.ts:518-526`). Decision 5 and DATABASE.md say `source = GAME_KINDNESS` only. No current non-game source writes kindness above 0, so totals are correct today, but they'll break as soon as one does.
+  - Missing tests: finishing twice, tie-break, bot vs human ledger rows, leaderboard happy path.
+  - Badge evaluation at finish is not wired. Follow-up: T-BE-038.
+- **D67 (15 Dec):** an equal Vs score gives null, with no kindness tie-break. The tie-break wording in this spec is superseded; current code is correct.

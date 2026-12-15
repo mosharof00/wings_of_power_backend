@@ -226,10 +226,12 @@ describe('GameService', () => {
     it('returns static quarters and rules with default 50 kindness', async () => {
       const res = await service.getHowToPlay('student-1');
       expect(res.quarters).toHaveLength(4);
-      expect(res.rules.buzzTimeSeconds).toBe(10);
-      expect(res.rules.answerTimeSeconds).toBe(10);
-      expect(res.rules.q2TimeSeconds).toBe(60);
-      expect(res.rules.q4VoteTimeSeconds).toBe(20);
+      // D71: no timer service in this spec → AGE_6_9 defaults
+      expect(res.rules.buzzTimeSeconds).toBe(30);
+      expect(res.rules.answerTimeSeconds).toBe(30);
+      expect(res.rules.q2TimeSeconds).toBe(150);
+      expect(res.rules.q4VoteTimeSeconds).toBe(45);
+      expect(res.quarters[0].description).toContain('30s');
       expect(res.rules.kindnessPoints).toBe(50);
     });
 

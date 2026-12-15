@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import appConfig from '../../config/app.config';
 import { AuthModule } from '../auth/auth.module';
+import { BadgesModule } from '../badges/badges.module';
 import { ProgressModule } from '../progress/progress.module';
 import { AdminGameController } from './admin-game.controller';
 import { AdminPacksController } from './admin-packs.controller';
@@ -13,10 +14,12 @@ import { QueueService } from './queue.service';
 import { RoundService } from './round.service';
 import { StudentGameController } from './student-game.controller';
 import { TeacherPacksController } from './teacher-packs.controller';
+import { TimerConfigService } from './timer-config.service';
 
 @Module({
   imports: [
     AuthModule,
+    BadgesModule,
     ProgressModule,
     JwtModule.registerAsync({
       useFactory: async () => ({
@@ -38,6 +41,7 @@ import { TeacherPacksController } from './teacher-packs.controller';
     RoundService,
     GameGateway,
     PacksService,
+    TimerConfigService,
   ],
   exports: [
     GameService,
@@ -46,6 +50,7 @@ import { TeacherPacksController } from './teacher-packs.controller';
     RoundService,
     GameGateway,
     PacksService,
+    TimerConfigService,
   ],
 })
 export class GameModule {}

@@ -684,7 +684,8 @@ export class ClassesService {
         id: row.user.id,
         name,
         handle,
-        studentCode: row.user.username?.trim() || row.user.id.slice(0, 8).toUpperCase(),
+        studentCode:
+          row.user.username?.trim() || row.user.id.slice(0, 8).toUpperCase(),
         className,
         positivePoints: 0,
         progressPercent: 0,
@@ -724,7 +725,8 @@ export class ClassesService {
       id: teacher.id,
       name,
       handle,
-      staffCode: teacher.username?.trim() || teacher.id.slice(0, 8).toUpperCase(),
+      staffCode:
+        teacher.username?.trim() || teacher.id.slice(0, 8).toUpperCase(),
     };
   }
 

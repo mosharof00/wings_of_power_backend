@@ -1,6 +1,6 @@
 # T-BE-GAME-005 — Q2 free text and +50 kindness
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-005.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-004
@@ -49,4 +49,8 @@ Q2 is one free-text prompt with a 60s deadline. Every connected participant may 
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: Q2 intro and a 60s free-text question with no options, one trimmed answer per participant, +50 to `score_kindness` from the `KINDNESS_ROUND` PointRule (RS:564-609), `free_text` stored with no grading.
+  - Missing: no `round:waiting` after a Q2 submit. Each `round:answer_result` is broadcast to the match right after each submit (GW:1256), not at the deadline or once everyone has answered. No test proves the answer text is kept out of broadcasts.
+  - Missing: the bot never submits a Q2 answer. `scheduleBotBuzz` runs only in BUZZ (GW:736, 818), and `submitQ2Answer` returns 0 when `user_id` is null (RS:584), so the bot team never gets kindness.
+  - Ball rule: the code gives one shot to the first connected non-empty submitter (GW:938-947). That follows D64, which replaces the spec's "one ball per submit".

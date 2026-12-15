@@ -21,6 +21,8 @@ describe('Learning journey (e2e)', () => {
   let teacherToken: string;
   let studentToken: string;
   let studentId: string;
+  let friendshipThemeId: string;
+  let kindnessThemeId: string;
 
   let storyId: string;
   let draftStoryId: string;
@@ -110,6 +112,13 @@ describe('Learning journey (e2e)', () => {
       await restoreSeed(prisma);
     }
 
+    // Story themes replace the category enum (D59)
+    const themes = await prisma.storyTheme.findMany({
+      where: { slug: { in: ['friendship', 'kindness'] } },
+    });
+    friendshipThemeId = themes.find((t) => t.slug === 'friendship')!.id;
+    kindnessThemeId = themes.find((t) => t.slug === 'kindness')!.id;
+
     // Authenticate Admin
     const adminLoginRes = await request(app.getHttpServer())
       .post('/api/auth/admin/login')
@@ -161,7 +170,7 @@ describe('Learning journey (e2e)', () => {
         title: storyTitle,
         synopsis: 'An e2e learning journey story about kindness and courage',
         coverUrl: 'https://example.com/cover.jpg',
-        category: 'FRIENDSHIP',
+        themeId: friendshipThemeId,
         ageGroup: 'AGE_6_9',
         estimatedMinutes: 5,
       })
@@ -222,7 +231,7 @@ describe('Learning journey (e2e)', () => {
       .send({
         title: draftStoryTitle,
         synopsis: 'Draft story that should remain hidden from students',
-        category: 'KINDNESS',
+        themeId: kindnessThemeId,
         ageGroup: 'AGE_6_9',
       })
       .expect(201);
@@ -352,6 +361,21 @@ describe('Learning journey (e2e)', () => {
       .expect(200);
 
     expect(progressRes.body.success).toBe(true);
+
+    // 4.1b Mark the chapter's only page read (D35 dwell); D36 requires every
+    // page read before the chapter can complete.
+    const pageReadRes = await request(app.getHttpServer())
+      .post('/api/reading/page-read')
+      .set('Authorization', `Bearer ${studentToken}`)
+      .send({
+        storyId,
+        chapterId,
+        pageNumber: 1,
+        mode: 'READ',
+        dwellSeconds: 5,
+      })
+      .expect(201);
+    expect(pageReadRes.body.success).toBe(true);
 
     // 4.2 Student starts quiz attempt
     const attemptRes = await request(app.getHttpServer())

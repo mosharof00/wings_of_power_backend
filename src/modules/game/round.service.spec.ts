@@ -298,9 +298,9 @@ describe('RoundService', () => {
         match: {
           mode: MatchMode.FIVE_V_FIVE,
           participants: [
-            { id: 'p1', user_id: 'u1', team_id: 't1' },
-            { id: 'p2', user_id: 'u2', team_id: 't1' },
-            { id: 'p3', user_id: 'u3', team_id: 't1' },
+            { id: 'p1', user_id: 'u1', team_id: 't1', is_connected: true },
+            { id: 'p2', user_id: 'u2', team_id: 't1', is_connected: true },
+            { id: 'p3', user_id: 'u3', team_id: 't1', is_connected: true },
           ],
         },
       };
@@ -633,6 +633,7 @@ describe('RoundService', () => {
         match_id: 'match-1',
         user_id: 'user-p',
         power_used: false,
+        hero: { power_code: PowerCode.MELODY },
       };
 
       prisma.gameParticipant.findUnique.mockResolvedValue(mockParticipant);
@@ -672,6 +673,30 @@ describe('RoundService', () => {
       ).rejects.toThrow(/already used/i);
     });
 
+    it('a participant with no hero cannot use any power (T-BE-040)', async () => {
+      prisma.gameParticipant.findUnique.mockResolvedValue({
+        id: 'p-nohero',
+        match_id: 'match-1',
+        user_id: 'u-nohero',
+        power_used: false,
+        hero: null,
+      });
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'round-nohero',
+        match_id: 'match-1',
+        round_type: RoundType.Q3_HOBBY,
+        phase: GameRoundPhase.ANSWER,
+        buzz_winner_id: 'p-nohero',
+        deadline_at: new Date(Date.now() + 10000),
+        match: { mode: MatchMode.FIVE_V_FIVE, participants: [] },
+      });
+
+      await expect(
+        service.usePower('round-nohero', 'p-nohero', PowerCode.LAB),
+      ).rejects.toThrow(/different hero/i);
+      expect(prisma.gameParticipant.update).not.toHaveBeenCalled();
+    });
+
     it('Harmony power is rejected in 1v1 mode', async () => {
       const mockParticipant = {
         id: 'p-solo',
@@ -679,6 +704,7 @@ describe('RoundService', () => {
         user_id: 'u-solo',
         team_id: 't-solo',
         power_used: false,
+        hero: { power_code: PowerCode.HARMONY },
       };
       prisma.gameParticipant.findUnique.mockResolvedValue(mockParticipant);
       prisma.gameRound.findUnique.mockResolvedValue({
@@ -980,6 +1006,168 @@ describe('RoundService', () => {
           winner_team_id: null,
         },
       });
+    });
+  });
+
+  describe('Q4 shooter (D68)', () => {
+    const q4Round = (seats: any[], answers: any[]) => ({
+      id: 'round-q4-shoot',
+      match_id: 'match-q4',
+      buzz_winner_id: 'buzzer',
+      round_type: RoundType.Q4_FINALS,
+      phase: GameRoundPhase.VOTE,
+      match: { mode: MatchMode.FIVE_V_FIVE, participants: seats },
+      answers,
+    });
+    const votes = [
+      { participant_id: 'fast', voted_option_index: 0 },
+      { participant_id: 'buzzer', voted_option_index: 0 },
+      { participant_id: 'other', voted_option_index: 0 },
+    ];
+
+    it('the buzzer shoots even when a teammate voted first', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue(
+        q4Round(
+          [
+            { id: 'buzzer', team_id: 't1', is_connected: true },
+            { id: 'fast', team_id: 't1', is_connected: true },
+            { id: 'other', team_id: 't1', is_connected: true },
+          ],
+          votes,
+        ),
+      );
+      prisma.gameRound.update.mockClear();
+
+      const result = await service.resolveVote('round-q4-shoot');
+
+      expect(result.correct).toBe(true);
+      expect(result.designatedShooterId).toBe('buzzer');
+      expect(prisma.gameRound.update).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the first connected winning voter when the buzzer left', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue(
+        q4Round(
+          [
+            {
+              id: 'buzzer',
+              team_id: 't1',
+              is_connected: false,
+              left_at: new Date(),
+            },
+            { id: 'fast', team_id: 't1', is_connected: true },
+            { id: 'other', team_id: 't1', is_connected: true },
+          ],
+          votes,
+        ),
+      );
+      prisma.gameRound.update.mockResolvedValue({});
+
+      const result = await service.resolveVote('round-q4-shoot');
+
+      expect(result.designatedShooterId).toBe('fast');
+      expect(prisma.gameRound.update).toHaveBeenCalledWith({
+        where: { id: 'round-q4-shoot' },
+        data: { buzz_winner_id: 'fast' },
+      });
+    });
+  });
+
+  describe('Finish once (T-BE-040)', () => {
+    it('a second finishMatch on a FINISHED match writes nothing and flags alreadyFinished', async () => {
+      prisma.gameMatch.findUnique.mockResolvedValue({
+        id: 'match-done',
+        phase: MatchPhase.FINISHED,
+        winner_team_id: 'team-alpha',
+        teams: [
+          {
+            id: 'team-alpha',
+            score_xp: 4,
+            score_kindness: 50,
+            score_baskets: 2,
+          },
+          {
+            id: 'team-beta',
+            score_xp: 2,
+            score_kindness: 50,
+            score_baskets: 1,
+          },
+        ],
+      });
+      prisma.gameMatch.update.mockClear();
+
+      const result = await service.finishMatch('match-done');
+
+      expect(result.alreadyFinished).toBe(true);
+      expect(result.winnerTeamId).toBe('team-alpha');
+      expect(prisma.gameMatch.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Match timers (D71)', () => {
+    const timers = {
+      buzzSeconds: 25,
+      answerSeconds: 33,
+      stealSeconds: 12,
+      defenseSeconds: 140,
+      finalVoteSeconds: 44,
+      shootoutSeconds: 50,
+    };
+    const buzzRound = (roundType: RoundType, timersJson: unknown) => ({
+      id: 'round-t',
+      match_id: 'match-t',
+      round_type: roundType,
+      phase: GameRoundPhase.BUZZ,
+      deadline_at: new Date(Date.now() + 10000),
+      buzz_winner_id: null,
+      match: {
+        timers_json: timersJson,
+        participants: [{ id: 'p-1', user_id: 'u-1', is_connected: true }],
+        teams: [{ id: 'team-1' }],
+      },
+    });
+
+    it('buzz → answer uses the match answerSeconds; Q4 uses finalVoteSeconds', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue(
+        buzzRound(RoundType.Q1_WARMUP, timers),
+      );
+      prisma.gameRound.updateMany.mockResolvedValue({ count: 1 });
+      const answer = await service.buzz('round-t', 'p-1');
+      expect(answer.durationMs).toBe(33000);
+
+      prisma.gameRound.findUnique.mockResolvedValue(
+        buzzRound(RoundType.Q4_FINALS, timers),
+      );
+      const vote = await service.buzz('round-t', 'p-1');
+      expect(vote.durationMs).toBe(44000);
+    });
+
+    it('a match with no saved timers uses the 6–9 defaults', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue(
+        buzzRound(RoundType.Q1_WARMUP, null),
+      );
+      prisma.gameRound.updateMany.mockResolvedValue({ count: 1 });
+      const answer = await service.buzz('round-t', 'p-1');
+      expect(answer.durationMs).toBe(30000);
+    });
+
+    it('questionTiming uses defenseSeconds for Q2 and buzzSeconds otherwise', () => {
+      expect(service.questionTiming(RoundType.Q2_DEFENSE, timers)).toEqual({
+        phase: GameRoundPhase.ANSWER,
+        durationMs: 140000,
+      });
+      expect(service.questionTiming(RoundType.Q3_HOBBY, timers)).toEqual({
+        phase: GameRoundPhase.BUZZ,
+        durationMs: 25000,
+      });
+    });
+
+    it('getMatchTimers reads timers_json once and caches it', async () => {
+      prisma.gameMatch.findUnique.mockResolvedValue({ timers_json: timers });
+      prisma.gameMatch.findUnique.mockClear();
+      expect(await service.getMatchTimers('match-cache')).toEqual(timers);
+      expect(await service.getMatchTimers('match-cache')).toEqual(timers);
+      expect(prisma.gameMatch.findUnique).toHaveBeenCalledTimes(1);
     });
   });
 });

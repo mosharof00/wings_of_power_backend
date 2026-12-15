@@ -546,6 +546,14 @@ describe('PointsService', () => {
           }),
         }),
       );
+      // Decision 5 / T-BE-040: only game-edition kindness is summed
+      expect(prisma.pointsLedger.groupBy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            source: PointsSource.GAME_KINDNESS,
+          }),
+        }),
+      );
       expect(result.data.items.map((i: any) => i.userId)).toEqual([
         'student-2',
         'student-1',

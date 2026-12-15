@@ -1,6 +1,6 @@
 # T-BE-GAME-001 — Eligibility and how to play
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-001.md`
 **Phase:** 1
 **Depends on:** none
@@ -54,4 +54,9 @@ Do not edit `docs/API.md` unless the response fields above are missing there. If
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: student game controller (JWT + STUDENT role), eligibility read from `GameEligibilityConfig` with the OR rule (`src/modules/progress/progress.service.ts:162-179`), and specs for the custom config and the 6-chapter path.
+  - Missing: the seed has no eligible Alex and no ineligible Blake. Alex has no progress, so he comes out ineligible (`src/command/seed.data.ts:243-251`).
+  - Missing: How to Play returns four quarters plus timer and score rules (`game.service.ts:76-131`), but the manual test asks for five steps with no scores or timers. `game.service.spec.ts:226` locks in the current shape.
+  - Minor: the REST responses lack `message` (`game.service.ts:49-53`). There's no test for a request without a JWT, and no test for "2 stories at 69% is ineligible".
+  - Spec wording "best quiz percent" is superseded by D2/D61 (mean best). The code uses the mean.

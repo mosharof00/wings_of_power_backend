@@ -390,8 +390,7 @@ export class StoriesService {
     ]);
     const readSet = new Set(pageReads.map((r) => r.page_number));
     const pageCount = chapter.pages.length;
-    const midpoint =
-      pageCount > 0 ? Math.ceil(pageCount / 2) : null;
+    const midpoint = pageCount > 0 ? Math.ceil(pageCount / 2) : null;
 
     return {
       success: true,
@@ -402,9 +401,8 @@ export class StoriesService {
         chapterNumber: chapter.number,
         title: chapter.title,
         audioUrl: chapter.audio?.audio_url ?? null,
-        pages: chapter.pages.map((page, index) => {
-          const priorRead =
-            page.number <= 1 || readSet.has(page.number - 1);
+        pages: chapter.pages.map((page) => {
+          const priorRead = page.number <= 1 || readSet.has(page.number - 1);
           return {
             number: page.number,
             bodyText: page.body_text,
@@ -463,7 +461,12 @@ export class StoriesService {
     age_group: AgeGroup;
     estimated_minutes: number | null;
     chapter_count: number;
-    theme?: { id: string; name: string; slug: string; cover_url: string | null } | null;
+    theme?: {
+      id: string;
+      name: string;
+      slug: string;
+      cover_url: string | null;
+    } | null;
   }) {
     return {
       id: row.id,
@@ -505,7 +508,12 @@ export class StoriesService {
     estimated_minutes: number | null;
     chapter_count: number;
     updated_at?: Date;
-    theme?: { id: string; name: string; slug: string; cover_url: string | null } | null;
+    theme?: {
+      id: string;
+      name: string;
+      slug: string;
+      cover_url: string | null;
+    } | null;
   }) {
     return {
       id: row.id,
@@ -540,7 +548,12 @@ export class StoriesService {
     status: PublishStatus;
     estimated_minutes: number | null;
     chapter_count: number;
-    theme?: { id: string; name: string; slug: string; cover_url: string | null } | null;
+    theme?: {
+      id: string;
+      name: string;
+      slug: string;
+      cover_url: string | null;
+    } | null;
     chapters?: Array<{
       id: string;
       number: number;

@@ -8,6 +8,7 @@ import {
   PublishStatus,
   RoundType,
 } from 'prisma/generated/client';
+import { GameTimers, parseMatchTimers, secondsToMs } from './game-timers';
 import { PrismaService } from '../../prisma/prisma.service';
 
 export class GameError extends Error {
@@ -113,12 +114,37 @@ export const FALLBACK_QUESTIONS: Record<RoundType, RoundQuestionData> = {
 @Injectable()
 export class RoundService {
   private readonly passedRoundIds = new Set<string>();
+  /** D71: timers fixed on each match at creation, cached per match. */
+  private readonly matchTimers = new Map<string, GameTimers>();
   private readonly roundSuggestions = new Map<
     string,
     { fromUserId: string; optionIndex: number }
   >();
 
   constructor(private readonly prisma: PrismaService) {}
+
+  /** D71: the timers saved on a match (AGE_6_9 defaults when none saved). */
+  async getMatchTimers(matchId: string): Promise<GameTimers> {
+    const cached = this.matchTimers.get(matchId);
+    if (cached) return cached;
+    let json: unknown = null;
+    try {
+      const match = await this.prisma.gameMatch?.findUnique?.({
+        where: { id: matchId },
+        select: { timers_json: true },
+      });
+      json = match?.timers_json ?? null;
+    } catch {
+      json = null;
+    }
+    const timers = parseMatchTimers(json);
+    this.matchTimers.set(matchId, timers);
+    return timers;
+  }
+
+  forgetMatchTimers(matchId: string) {
+    this.matchTimers.delete(matchId);
+  }
 
   resetState(): void {
     this.passedRoundIds.clear();
@@ -355,10 +381,19 @@ export class RoundService {
     );
   }
 
-  questionTiming(roundType: RoundType) {
+  questionTiming(
+    roundType: RoundType,
+    timers: GameTimers = parseMatchTimers(null),
+  ) {
     return roundType === RoundType.Q2_DEFENSE
-      ? { phase: GameRoundPhase.ANSWER, durationMs: 60000 }
-      : { phase: GameRoundPhase.BUZZ, durationMs: 10000 };
+      ? {
+          phase: GameRoundPhase.ANSWER,
+          durationMs: secondsToMs(timers.defenseSeconds),
+        }
+      : {
+          phase: GameRoundPhase.BUZZ,
+          durationMs: secondsToMs(timers.buzzSeconds),
+        };
   }
 
   async createRound(
@@ -369,7 +404,10 @@ export class RoundService {
     showIntro = false,
   ) {
     const question = await this.getQuestionForRound(matchId, roundType, index);
-    const timing = this.questionTiming(roundType);
+    const timing = this.questionTiming(
+      roundType,
+      await this.getMatchTimers(matchId),
+    );
     const phase = showIntro ? GameRoundPhase.INTRO : timing.phase;
     const durationMs = showIntro ? 15000 : timing.durationMs;
     const deadlineAt = new Date(Date.now() + durationMs);
@@ -431,7 +469,10 @@ export class RoundService {
     }
 
     const isFinal = round.round_type === RoundType.Q4_FINALS;
-    const durationMs = isFinal ? 20000 : 10000;
+    const timers = parseMatchTimers(round.match.timers_json);
+    const durationMs = secondsToMs(
+      isFinal ? timers.finalVoteSeconds : timers.answerSeconds,
+    );
     const newDeadline = new Date(Date.now() + durationMs);
     const claimed = await this.prisma.gameRound.updateMany({
       where: { id: roundId, phase: GameRoundPhase.BUZZ, buzz_winner_id: null },
@@ -666,7 +707,8 @@ export class RoundService {
     }
     if (
       !Object.values(PowerCode).includes(powerCode) ||
-      (participant.hero && participant.hero.power_code !== powerCode)
+      !participant.hero ||
+      participant.hero.power_code !== powerCode
     ) {
       throw new GameError(
         'FORBIDDEN',
@@ -833,7 +875,10 @@ export class RoundService {
     const newAnswerer = eligibleTeammates[0];
     this.passedRoundIds.add(roundId);
 
-    const newDeadline = new Date(Date.now() + 10000);
+    const passMs = secondsToMs(
+      parseMatchTimers(round.match.timers_json).answerSeconds,
+    );
+    const newDeadline = new Date(Date.now() + passMs);
     await this.prisma.gameRound.update({
       where: { id: roundId },
       data: {
@@ -847,6 +892,7 @@ export class RoundService {
       participantId: newAnswerer.id,
       userId: newAnswerer.user_id,
       deadlineAt: newDeadline.toISOString(),
+      durationMs: passMs,
       newAnswerer,
       match: round.match,
     };
@@ -1031,14 +1077,25 @@ export class RoundService {
 
     let designatedShooterId: string | null = null;
     if (isCorrect) {
-      const winningAnswer = answers.find(
-        (a) => a.voted_option_index === winningOptionIndex,
+      // D68: the participant who buzzed takes the Q4 shot. If they have left
+      // or are disconnected, fall back to the first connected teammate who
+      // voted for the winning option, then any connected teammate.
+      const seats = round.match.participants;
+      const canShoot = (seat?: (typeof seats)[number]) =>
+        !!seat && seat.is_connected && !seat.left_at;
+      const buzzer = seats.find((seat) => seat.id === round.buzz_winner_id);
+      const teamId = buzzer?.team_id;
+      const winningVoter = answers
+        .filter((a) => a.voted_option_index === winningOptionIndex)
+        .map((a) => seats.find((seat) => seat.id === a.participant_id))
+        .find((seat) => canShoot(seat) && seat!.team_id === teamId);
+      const anyTeammate = seats.find(
+        (seat) => canShoot(seat) && seat.team_id === teamId,
       );
-      designatedShooterId =
-        winningAnswer?.participant_id ??
-        round.match.participants[0]?.id ??
-        null;
-      if (designatedShooterId) {
+      designatedShooterId = canShoot(buzzer)
+        ? buzzer!.id
+        : (winningVoter?.id ?? anyTeammate?.id ?? null);
+      if (designatedShooterId && designatedShooterId !== round.buzz_winner_id) {
         await this.prisma.gameRound.update({
           where: { id: roundId },
           data: { buzz_winner_id: designatedShooterId },
@@ -1249,7 +1306,8 @@ export class RoundService {
       throw new GameError('NOT_FOUND', 'Round not found');
     }
 
-    const deadlineAt = new Date(Date.now() + 60000);
+    const { shootoutSeconds } = await this.getMatchTimers(round.match_id);
+    const deadlineAt = new Date(Date.now() + secondsToMs(shootoutSeconds));
 
     await this.prisma.gameRound.update({
       where: { id: roundId },
@@ -1374,10 +1432,18 @@ export class RoundService {
       throw new GameError('NOT_FOUND', 'Match not found');
     }
 
+    // Finish only once: a replayed finish returns the saved result and writes
+    // nothing (T-BE-040). Callers skip re-emitting when alreadyFinished.
+    const alreadyFinished =
+      match.phase === MatchPhase.FINISHED ||
+      match.phase === MatchPhase.CANCELLED;
+
     const teams = match.teams;
     let winnerTeamId: string | null = null;
 
-    if (forfeitWinner !== undefined) {
+    if (alreadyFinished) {
+      winnerTeamId = match.winner_team_id;
+    } else if (forfeitWinner !== undefined) {
       winnerTeamId = forfeitWinner;
     } else if (teams.length === 1) {
       winnerTeamId = teams[0].id;
@@ -1392,14 +1458,16 @@ export class RoundService {
       }
     }
 
-    const updatedMatch = await this.prisma.gameMatch.update({
-      where: { id: matchId },
-      data: {
-        phase: MatchPhase.FINISHED,
-        finished_at: new Date(),
-        winner_team_id: winnerTeamId,
-      },
-    });
+    const updatedMatch = alreadyFinished
+      ? match
+      : await this.prisma.gameMatch.update({
+          where: { id: matchId },
+          data: {
+            phase: MatchPhase.FINISHED,
+            finished_at: new Date(),
+            winner_team_id: winnerTeamId,
+          },
+        });
 
     const scores = teams.reduce(
       (acc, t) => {
@@ -1421,12 +1489,14 @@ export class RoundService {
       {} as Record<string, number>,
     );
 
+    this.matchTimers.delete(matchId);
     return {
       matchId,
       winnerTeamId,
       scores,
       kindness,
       match: updatedMatch,
+      alreadyFinished,
     };
   }
 

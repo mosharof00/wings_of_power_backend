@@ -47,6 +47,97 @@ describe('BadgesService', () => {
     service = new BadgesService(prisma as unknown as PrismaService);
   });
 
+  describe('badge notifications (D70)', () => {
+    const kindnessBadge = {
+      id: 'badge-kind',
+      code: BadgeCode.KINDNESS_CHAMPION,
+      title: 'Kindness Champion',
+      art_url: null,
+      criteria_json: { kindness_points: 100 },
+    };
+    let notifications: { create: jest.Mock };
+
+    beforeEach(() => {
+      notifications = { create: jest.fn().mockResolvedValue({}) };
+      service = new BadgesService(
+        prisma as unknown as PrismaService,
+        notifications as any,
+      );
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'student-1',
+        role: Role.STUDENT,
+        school_id: 'school-1',
+      });
+      prisma.badge.findMany.mockResolvedValue([kindnessBadge]);
+      prisma.readingProgress.count.mockResolvedValue(0);
+      prisma.chapterProgress.count.mockResolvedValue(0);
+      prisma.chapterProgress.findMany.mockResolvedValue([]);
+      prisma.pointsLedger.count.mockResolvedValue(0);
+    });
+
+    it('match kindness crossing the threshold earns the badge and writes one GAME notification', async () => {
+      prisma.studentBadge.findMany.mockResolvedValue([]);
+      prisma.pointsLedger.aggregate.mockResolvedValue({
+        _sum: { kindness_amount: 100 },
+      });
+
+      const earned = await service.evaluate('student-1', {
+        source: 'GAME',
+        matchId: 'match-1',
+      });
+
+      expect(earned.map((b) => b.id)).toEqual(['badge-kind']);
+      expect(notifications.create).toHaveBeenCalledTimes(1);
+      expect(notifications.create).toHaveBeenCalledWith({
+        userId: 'student-1',
+        type: 'BADGE_EARNED',
+        title: 'You earned the Kindness Champion badge!',
+        data: {
+          badgeId: 'badge-kind',
+          code: BadgeCode.KINDNESS_CHAMPION,
+          source: 'GAME',
+          matchId: 'match-1',
+        },
+      });
+    });
+
+    it('a second evaluate writes no notification for an already earned badge', async () => {
+      prisma.pointsLedger.aggregate.mockResolvedValue({
+        _sum: { kindness_amount: 150 },
+      });
+      prisma.studentBadge.findMany.mockResolvedValueOnce([]);
+      await service.evaluate('student-1', { source: 'GAME', matchId: 'm-1' });
+      expect(notifications.create).toHaveBeenCalledTimes(1);
+
+      prisma.studentBadge.findMany.mockResolvedValueOnce([
+        { badge_id: 'badge-kind' },
+      ]);
+      const again = await service.evaluate('student-1', {
+        source: 'GAME',
+        matchId: 'm-2',
+      });
+      expect(again).toEqual([]);
+      expect(notifications.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('defaults to QUIZ source and a failed notification does not fail evaluate', async () => {
+      prisma.studentBadge.findMany.mockResolvedValue([]);
+      prisma.pointsLedger.aggregate.mockResolvedValue({
+        _sum: { kindness_amount: 100 },
+      });
+      notifications.create.mockRejectedValue(new Error('db down'));
+
+      const earned = await service.evaluate('student-1');
+
+      expect(earned).toHaveLength(1);
+      expect(notifications.create.mock.calls[0][0].data).toEqual({
+        badgeId: 'badge-kind',
+        code: BadgeCode.KINDNESS_CHAMPION,
+        source: 'QUIZ',
+      });
+    });
+  });
+
   describe('evaluate', () => {
     const studentUser = {
       id: 'student-1',

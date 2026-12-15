@@ -250,7 +250,10 @@ export class StaffService {
       throw new HttpException('Staff is already active', HttpStatus.CONFLICT);
     }
     if (staff.status !== UserStatus.INACTIVE) {
-      throw new HttpException('Staff is not inactive', HttpStatus.UNPROCESSABLE_ENTITY);
+      throw new HttpException(
+        'Staff is not inactive',
+        HttpStatus.UNPROCESSABLE_ENTITY,
+      );
     }
     const updated = await this.prisma.user.update({
       where: { id: staff.id },
@@ -324,9 +327,7 @@ export class StaffService {
       row.email?.split('@')[0] ||
       'Staff';
     const handle =
-      row.username?.trim() ||
-      row.email?.split('@')[0] ||
-      row.id.slice(0, 8);
+      row.username?.trim() || row.email?.split('@')[0] || row.id.slice(0, 8);
     return {
       id: row.id,
       name,

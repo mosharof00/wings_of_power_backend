@@ -1,6 +1,6 @@
 # T-BE-GAME-003 — Countdown and Q1 referee
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-003.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-002
@@ -52,4 +52,7 @@ The server runs countdown and the Q1 question loop for a practice match. First l
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Logic is implemented: 3s countdown, intro with 15s auto-advance (RS:374), question sent without the answer key (RS:317-334), server-side buzz and answer grading (RS:407-525), steal (GW:978-1015), no-buzz advance, bot timing (GW:1090-1127), and questions taken from the pack.
+  - Missing tests: steal, no-buzz advance, intro auto-advance, bot 7s/2s/3s timing (needs fake timers), a 20ms buzz race, and late buzz.
+  - Q1 can have fewer than five questions when the pack is smaller (RS:306-314). D63 allows this.

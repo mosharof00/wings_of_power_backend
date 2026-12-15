@@ -55,3 +55,7 @@ Server-side pass, Q4 majority for a team of five, and Harmony’s teammate sugge
   - `yarn test src/modules/game/` passed (78/78 tests).
   - `yarn test:e2e test/game.e2e-spec.ts` passed (12/12 tests).
   - `yarn build` passed cleanly.
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Confirmed done. Pass (RS:757-853), Q4 strict-majority tally with early resolve, help request and suggest, and 1v1 rejection all have unit tests and e2e tests 9-12.
+  - Note: "pass once per question" is tracked in memory only (`passedRoundIds`), so it won't survive a server restart or a second instance.
+  - E2E test 12 times out at 30s even when suites run one at a time. See T-BE-037.

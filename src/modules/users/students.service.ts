@@ -338,8 +338,7 @@ export class StudentsService {
         nickname: student.nickname,
         realName: student.real_name,
         age: student.age,
-        ageLabel:
-          student.age != null ? `${student.age} years` : null,
+        ageLabel: student.age != null ? `${student.age} years` : null,
         status: student.status,
         avatarUrl: student.avatar_url,
         role: student.role,

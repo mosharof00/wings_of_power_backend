@@ -516,10 +516,12 @@ export class PointsService {
     const pointsMap = new Map<string, number>();
 
     if (userIds.length > 0) {
+      // Decision 5 / DATABASE.md: the leaderboard counts game-edition kindness only.
       const sums = await this.prisma.pointsLedger.groupBy({
         by: ['user_id'],
         where: {
           user_id: { in: userIds },
+          source: PointsSource.GAME_KINDNESS,
         },
         _sum: {
           kindness_amount: true,

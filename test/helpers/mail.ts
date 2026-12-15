@@ -7,6 +7,14 @@ export interface CapturedInvite {
   user?: any;
 }
 
+export interface CapturedStaffCredentials {
+  email: string;
+  name: string;
+  temporaryPassword: string;
+  className?: string | null;
+  signInUrl: string;
+}
+
 export interface CapturedOtp {
   email: string;
   otp: string;
@@ -17,6 +25,30 @@ export interface CapturedOtp {
 export class TestMailService {
   private invites: CapturedInvite[] = [];
   private otps: CapturedOtp[] = [];
+  private staffCredentials: CapturedStaffCredentials[] = [];
+
+  async sendStaffInviteCredentials(payload: {
+    to: string;
+    name: string;
+    email: string;
+    temporaryPassword: string;
+    className?: string | null;
+    invitedBy: string;
+    signInUrl: string;
+  }): Promise<void> {
+    this.staffCredentials.push({
+      email: payload.email.trim().toLowerCase(),
+      name: payload.name,
+      temporaryPassword: payload.temporaryPassword,
+      className: payload.className,
+      signInUrl: payload.signInUrl,
+    });
+  }
+
+  getStaffCredentials(email: string): CapturedStaffCredentials | undefined {
+    const normalized = email.trim().toLowerCase();
+    return this.staffCredentials.find((c) => c.email === normalized);
+  }
 
   async sendMemberInvitation(payload: {
     user?: any;
@@ -69,5 +101,6 @@ export class TestMailService {
   clear(): void {
     this.invites = [];
     this.otps = [];
+    this.staffCredentials = [];
   }
 }

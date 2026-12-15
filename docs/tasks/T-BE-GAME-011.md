@@ -1,6 +1,6 @@
 # T-BE-GAME-011 — 5v5 queue, random 5/5, no short starts
 
-**Status:** Implemented. Ten-player service QA passed using synthetic students.
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-011.md`
 **Phase:** 3
 **Depends on:** T-BE-GAME-010
@@ -50,3 +50,8 @@
 ## Notes
 
 - Exercised the partial queue, school boundary, 5/5 team split, teammate pass, and a 3–2 vote against a temporary database schema. Device testing used the two available iPhones.
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: 10-player requirement, shuffle and 5/5 split, `match:found`, counts 1-9 never start, TEAMMATE waiting reason.
+  - Missing: the `partial` and `others` fields on `queue:update` (GW:552-557). They're also absent from REALTIME.md.
+  - Missing: no `yarn game:queue-fixtures` script, and `prisma/seed.ts` doesn't exist.
+  - Missing tests: counts 3, 4 and 7 (only 9 is tested), and all ten sockets getting one `match:found`.

@@ -1,6 +1,6 @@
 # T-BE-GAME-006 — Q3 power effects
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-006.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-005
@@ -50,4 +50,10 @@ Seed heroes must cover Lab, Melody, Nature, and Harmony so the device script can
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: Q3 uses the Q1 buzz and steal rules. All seven effects are implemented (RS:698-744): Lab/Checkmate never remove the correct option, Melody/Color add 10s, Prism weights 60/13/13/13. Opponents get only `{type}` (GW:1480-1485). `power_used` is set.
+  - **Bug:** a participant with no hero can use any power code, because the check is `participant.hero && …` (RS:669).
+  - Divergence: Harmony on a one-person team throws `FORBIDDEN` "Harmony not allowed in 1v1 mode" (RS:685) instead of `NO_TEAMMATE`.
+  - Nature/Story fall back to a fixed hint string when the question has no `meta_json.hint` (RS:38-50).
+  - Powers can only be used by the Q3 buzz winner during ANSWER (RS:655-666). That follows the spec, but most players never get to use their power. It's a product question for Phase 3.
+  - Seeded students get no hero. Missing tests: Lab indexes, Melody deadline and late answer, use outside Q3, opponent payload.

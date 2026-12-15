@@ -31,6 +31,8 @@ import { ProgressService } from '../progress/progress.service';
 import { MatchFoundPayload, MatchmakingService } from './matchmaking.service';
 import { QueueService } from './queue.service';
 import { FALLBACK_QUESTIONS, RoundService } from './round.service';
+import { secondsToMs } from './game-timers';
+import { BadgesService } from '../badges/badges.service';
 
 const QUARTERS = [
   RoundType.Q1_WARMUP,
@@ -84,6 +86,7 @@ export class GameGateway
     private readonly queueService: QueueService,
     private readonly matchmakingService: MatchmakingService,
     @Optional() roundService?: RoundService,
+    @Optional() private readonly badgesService?: BadgesService,
   ) {
     this.roundService = roundService || new RoundService(this.prisma);
   }
@@ -362,7 +365,65 @@ export class GameGateway
       matchId,
       outcome ?? null,
     );
-    this.server?.to(`match:${matchId}`).emit('match:finished', result);
+    await this.emitMatchFinished(matchId, result);
+  }
+
+  /**
+   * D70: emit `match:finished`, then run the badge check once per human
+   * participant and send `badge:earned` to each student who earned one.
+   * A badge failure is logged and never blocks the finish.
+   */
+  private async emitMatchFinished(
+    matchId: string,
+    result: { alreadyFinished?: boolean } & Record<string, unknown>,
+  ): Promise<void> {
+    const { alreadyFinished, ...payload } = result;
+    if (alreadyFinished) return;
+    this.server?.to(`match:${matchId}`).emit('match:finished', payload);
+    if (!this.badgesService) return;
+
+    let userIds: string[] = [];
+    try {
+      const seats = await this.prisma.gameParticipant.findMany({
+        where: { match_id: matchId, is_bot: false, user_id: { not: null } },
+        select: { user_id: true },
+      });
+      userIds = [
+        ...new Set(
+          seats.map((s) => s.user_id).filter((id): id is string => !!id),
+        ),
+      ];
+    } catch (error) {
+      this.logger.error(
+        `Badge check skipped for match ${matchId}: ${(error as Error).message}`,
+      );
+      return;
+    }
+
+    for (const userId of userIds) {
+      try {
+        const earned = await this.badgesService.evaluate(userId, {
+          source: 'GAME',
+          matchId,
+        });
+        if (earned.length > 0) {
+          this.server?.to(`user:${userId}`).emit('badge:earned', {
+            badges: earned.map((b) => ({
+              id: b.id,
+              code: b.code,
+              name: b.title,
+              artUrl: b.art_url ?? null,
+            })),
+            source: 'GAME',
+            matchId,
+          });
+        }
+      } catch (error) {
+        this.logger.error(
+          `Badge check failed for ${userId} in match ${matchId}: ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   private async cancelReadyRoom(matchId: string): Promise<void> {
@@ -742,7 +803,7 @@ export class GameGateway
     clearTimeout(this.presenceTimers.get(matchId)?.timer);
     this.presenceTimers.delete(matchId);
     const result = await this.roundService.finishMatch(matchId);
-    this.server?.to(`match:${matchId}`).emit('match:finished', result);
+    await this.emitMatchFinished(matchId, result);
   }
 
   private roundIntro(type: RoundType, deadline: Date | null) {
@@ -800,7 +861,10 @@ export class GameGateway
     });
     if (round?.phase !== GameRoundPhase.INTRO) return;
 
-    const timing = this.roundService.questionTiming(round.round_type);
+    const timing = this.roundService.questionTiming(
+      round.round_type,
+      await this.roundService.getMatchTimers(matchId),
+    );
     const deadline = new Date(Date.now() + timing.durationMs);
     const opened = await this.prisma.gameRound.updateMany({
       where: { id: roundId, phase: GameRoundPhase.INTRO },
@@ -957,7 +1021,11 @@ export class GameGateway
   ): Promise<void> {
     const shootout = await this.roundService.startShootout(roundId, shooterId);
     this.server?.to(`match:${matchId}`).emit('shootout:start', shootout);
-    this.scheduleRoundTimer(matchId, roundId, 60000);
+    this.scheduleRoundTimer(
+      matchId,
+      roundId,
+      Math.max(0, new Date(shootout.deadlineAt).getTime() - Date.now()),
+    );
     const shooter = await this.prisma.gameParticipant.findUnique({
       where: { id: shooterId },
       select: { is_bot: true },
@@ -995,7 +1063,10 @@ export class GameGateway
       await this.finishQuestion(matchId, roundId, 1400);
       return;
     }
-    const deadline = new Date(Date.now() + 10000);
+    const stealMs = secondsToMs(
+      (await this.roundService.getMatchTimers(matchId)).stealSeconds,
+    );
+    const deadline = new Date(Date.now() + stealMs);
     this.stealTeams.set(roundId, opponent.id);
     await this.prisma.gameRound.update({
       where: { id: roundId },
@@ -1010,7 +1081,7 @@ export class GameGateway
       eligibleTeamId: opponent.id,
       deadlineAt: deadline.toISOString(),
     });
-    this.scheduleRoundTimer(matchId, roundId, 10000);
+    this.scheduleRoundTimer(matchId, roundId, stealMs);
     await this.scheduleBotBuzz(matchId, roundId, opponent.id);
   }
 
@@ -1087,7 +1158,13 @@ export class GameGateway
       },
     });
     if (!bot) return;
-    this.setBotTimer(matchId, roundId, stealTeam ? 3000 : 7000, async () => {
+    // D71: the practice bot waits 70% of the buzz window (30% on a steal),
+    // so young players get time to read before it buzzes.
+    const timers = await this.roundService.getMatchTimers(matchId);
+    const botDelayMs = stealTeam
+      ? secondsToMs(timers.stealSeconds * 0.3)
+      : secondsToMs(timers.buzzSeconds * 0.7);
+    this.setBotTimer(matchId, roundId, botDelayMs, async () => {
       const round = await this.prisma.gameRound.findUnique({
         where: { id: roundId },
         include: { question: true, match: true },
@@ -1365,7 +1442,11 @@ export class GameGateway
           }
         }
 
-        this.scheduleRoundTimer(passResult.match.id, data.roundId, 10000);
+        this.scheduleRoundTimer(
+          passResult.match.id,
+          data.roundId,
+          passResult.durationMs,
+        );
       }
     } catch (err: any) {
       client.emit('error', {

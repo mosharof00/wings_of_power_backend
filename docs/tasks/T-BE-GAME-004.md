@@ -1,6 +1,6 @@
 # T-BE-GAME-004 — Balls, shootout, team XP
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-004.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-003
@@ -50,4 +50,12 @@ A correct Q1 answer (or a successful steal) grants one shootout ball to that par
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: the shooter alone can swipe before the deadline, an atomic claim rejects a second or late swipe (RS:1289-1340), the bot makes its shot (after 2.5s), and the score payload carries both `scoreVs = 3 × baskets` and `xp`.
+  - Divergence: a shootout opens right after each correct answer (GW:1263, 953-960), not batched after the quarter loop. Logged in OPEN_QUESTIONS.
+  - Missing: a shootout timeout emits the miss (GW:1043-1048) but writes no `GameShootout` row.
+  - Divergence: round-complete auto-advances after 12s (GW:887); the spec says 15s.
+  - `score_xp` stores the XP total (+2, or +3 in Q4) and is not `baskets × 3`. This follows D23/D41, so the spec is out of date.
+  - `round:advance` sends `{ matchId, roundId }`, matching REALTIME.md:107. The spec says `{ matchId }`.
+  - Missing tests: Vs/XP numbers, timeout miss, bot shot, second or late swipe.
+- **D69 (15 Dec):** the shootout opens after each correct answer. The batching wording in this spec is superseded; current code is correct.

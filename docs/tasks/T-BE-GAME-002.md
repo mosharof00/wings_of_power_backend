@@ -1,6 +1,6 @@
 # T-BE-GAME-002 — Practice match, bot seat, socket snapshot
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-002.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-001
@@ -56,4 +56,9 @@
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: `is_bot` and optional `user_id` on the schema, seven seeded heroes, hero select rejects locked heroes, socket auth with the `user:{id}` room, DELETE /queue, INELIGIBLE on socket (`queue:error`) and REST (422), and the reconnect snapshot (GW:199-229).
+  - Missing: REST `POST /queue` SINGLE never emits `match:found`; only socket `queue:join` does (`game.service.ts:193-201`).
+  - Missing: a third player with the same `fixtureCode` waits in the queue instead of getting a bot match.
+  - Missing: the REST match snapshot has a different shape from the socket snapshot and no current question.
+  - Missing: the seeded fixture pack has one Q1 question. There are no fixtureCode tests, and no test of reconnect itself.

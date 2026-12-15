@@ -1,6 +1,13 @@
-import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 import { BadgeCode, PointsSource, Role } from 'prisma/generated/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import {
   PatchBadgesDto,
   TeacherBadgeMonitorQueryDto,
@@ -24,9 +31,19 @@ export interface CriteriaMetrics {
   teacherAwards: number;
 }
 
+export interface BadgeEarnContext {
+  source: 'QUIZ' | 'GAME';
+  matchId?: string;
+}
+
 @Injectable()
 export class BadgesService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(BadgesService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly notifications?: NotificationsService,
+  ) {}
 
   checkCriteriaMet(criteria: any, metrics: CriteriaMetrics): boolean {
     if (!criteria || typeof criteria !== 'object' || Array.isArray(criteria)) {
@@ -72,7 +89,10 @@ export class BadgesService {
     return true;
   }
 
-  async evaluate(userId: string) {
+  async evaluate(
+    userId: string,
+    context: BadgeEarnContext = { source: 'QUIZ' },
+  ) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -184,6 +204,7 @@ export class BadgesService {
           });
           earnedBadgeIds.add(badge.id);
           newlyEarnedBadges.push(badge);
+          await this.notifyBadgeEarned(userId, badge, context);
 
           if (
             criteria &&
@@ -213,6 +234,32 @@ export class BadgesService {
     }
 
     return newlyEarnedBadges;
+  }
+
+  /** D70: one BADGE_EARNED notification per newly earned badge. Never throws. */
+  private async notifyBadgeEarned(
+    userId: string,
+    badge: { id: string; code: string; title: string },
+    context: BadgeEarnContext,
+  ) {
+    if (!this.notifications) return;
+    try {
+      await this.notifications.create({
+        userId,
+        type: 'BADGE_EARNED',
+        title: `You earned the ${badge.title} badge!`,
+        data: {
+          badgeId: badge.id,
+          code: badge.code,
+          source: context.source,
+          ...(context.matchId ? { matchId: context.matchId } : {}),
+        },
+      });
+    } catch (error) {
+      this.logger.error(
+        `Badge notification failed for ${userId}/${badge.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   async getStudentBadges(userId: string) {

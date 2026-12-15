@@ -96,7 +96,10 @@ describe('SeedCommand and buildSeedPlan', () => {
         await bcrypt.compare('teacher-pass', plan.teacher.password_hash),
       ).toBe(true);
       expect(
-        await bcrypt.compare('student-pass', plan.students.active.password_hash),
+        await bcrypt.compare(
+          'student-pass',
+          plan.students.active.password_hash,
+        ),
       ).toBe(true);
     });
 
@@ -150,15 +153,22 @@ describe('SeedCommand and buildSeedPlan', () => {
       mockPrisma = {
         school: {
           findFirst: jest.fn(),
-          create: jest.fn().mockResolvedValue({ id: 'school-1', name: DEMO_SCHOOL_NAME }),
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 'school-1', name: DEMO_SCHOOL_NAME }),
         },
         user: {
           create: jest.fn().mockImplementation(({ data }) =>
-            Promise.resolve({ id: `user-${data.role || 'student'}`, ...data }),
+            Promise.resolve({
+              id: `user-${data.role || 'student'}`,
+              ...data,
+            }),
           ),
         },
         class: {
-          create: jest.fn().mockResolvedValue({ id: 'class-1', name: 'Grade 4 · Amber' }),
+          create: jest
+            .fn()
+            .mockResolvedValue({ id: 'class-1', name: 'Grade 4 · Amber' }),
         },
         classCode: {
           create: jest.fn().mockResolvedValue({ id: 'code-1', code: '864320' }),
@@ -171,7 +181,10 @@ describe('SeedCommand and buildSeedPlan', () => {
         },
         storyTheme: {
           upsert: jest.fn().mockImplementation(({ where, create }) =>
-            Promise.resolve({ id: `theme-${where?.slug ?? 'default'}`, ...create }),
+            Promise.resolve({
+              id: `theme-${where?.slug ?? 'default'}`,
+              ...create,
+            }),
           ),
         },
         badge: {
@@ -187,9 +200,11 @@ describe('SeedCommand and buildSeedPlan', () => {
           create: jest.fn().mockResolvedValue({ id: 'story-1' }),
         },
         chapter: {
-          create: jest.fn().mockImplementation(({ data }) =>
-            Promise.resolve({ id: `chapter-${data.number}`, ...data }),
-          ),
+          create: jest
+            .fn()
+            .mockImplementation(({ data }) =>
+              Promise.resolve({ id: `chapter-${data.number}`, ...data }),
+            ),
         },
         page: {
           create: jest.fn().mockResolvedValue({ id: 'page-1' }),

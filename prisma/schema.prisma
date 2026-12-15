@@ -257,6 +257,7 @@ model School {
   point_rules              PointRule[]
   badges                   Badge[]
   eligibility              GameEligibilityConfig?
+  game_timer_configs       GameTimerConfig[]
   reports                  SafeSpaceReport[]
   matches                  GameMatch[]
   class_creation_requests  ClassCreationRequest[]
@@ -721,6 +722,24 @@ model StudentBadge {
   @@id([user_id, badge_id])
 }
 
+/// D71: per-school, per-age-group game timers. Missing rows mean defaults.
+model GameTimerConfig {
+  school_id          String
+  age_group          AgeGroup
+  buzz_seconds       Int
+  answer_seconds     Int
+  steal_seconds      Int
+  defense_seconds    Int
+  final_vote_seconds Int
+  shootout_seconds   Int
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  school School @relation(fields: [school_id], references: [id])
+
+  @@id([school_id, age_group])
+}
+
 model GameEligibilityConfig {
   school_id         String   @id
   required_stories  Int      @default(2)
@@ -791,6 +810,8 @@ model GameMatch {
   started_at     DateTime?
   finished_at    DateTime?
   winner_team_id String?
+  timer_age_group AgeGroup?
+  timers_json    Json?
   created_at     DateTime    @default(now())
   updated_at     DateTime    @updatedAt
 

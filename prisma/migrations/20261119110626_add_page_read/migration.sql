@@ -1,6 +1,3 @@
--- AlterTable
-ALTER TABLE "StoryTheme" ALTER COLUMN "updated_at" DROP DEFAULT;
-
 -- CreateTable
 CREATE TABLE "PageRead" (
     "user_id" TEXT NOT NULL,

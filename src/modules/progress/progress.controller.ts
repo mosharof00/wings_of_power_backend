@@ -27,10 +27,7 @@ export class ProgressController {
 
   @ApiOperation({ summary: 'Mark a page read (dwell or listen threshold)' })
   @Post('reading/page-read')
-  markPageRead(
-    @GetUser('userId') userId: string,
-    @Body() dto: PageReadDto,
-  ) {
+  markPageRead(@GetUser('userId') userId: string, @Body() dto: PageReadDto) {
     return this.progressService.markPageRead(userId, dto);
   }
 

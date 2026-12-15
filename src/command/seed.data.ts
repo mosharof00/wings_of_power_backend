@@ -181,7 +181,9 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
   const adminPassword =
     env?.adminPassword || process.env.SEED_ADMIN_PASSWORD || 'change-me';
   const teacherEmail =
-    env?.teacherEmail || process.env.SEED_TEACHER_EMAIL || 'teacher@demo.school';
+    env?.teacherEmail ||
+    process.env.SEED_TEACHER_EMAIL ||
+    'teacher@demo.school';
   const teacherPassword =
     env?.teacherPassword || process.env.SEED_TEACHER_PASSWORD || 'change-me';
   const studentPassword =
@@ -341,7 +343,8 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
       {
         code: BadgeCode.KINDNESS_CHAMPION,
         title: 'Kindness Champion',
-        description: 'Earn kindness points through acts of kindness and gameplay.',
+        description:
+          'Earn kindness points through acts of kindness and gameplay.',
         how_to_earn: 'Earn kindness points in games and stories.',
         criteria_json: {},
       },
@@ -463,7 +466,11 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
             hint: 'Outside the classroom window.',
             explanation: 'She saw them in the courtyard.',
             options: [
-              { sort_order: 1, label: 'In the school courtyard', is_correct: true },
+              {
+                sort_order: 1,
+                label: 'In the school courtyard',
+                is_correct: true,
+              },
               { sort_order: 2, label: 'In the cafeteria', is_correct: false },
               { sort_order: 3, label: 'On the bus', is_correct: false },
               { sort_order: 4, label: 'At the library', is_correct: false },
@@ -495,7 +502,11 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
             hint: 'Think about inclusion.',
             explanation: 'Inviting them to join is the upstander choice.',
             options: [
-              { sort_order: 1, label: 'Invite them to join in', is_correct: true },
+              {
+                sort_order: 1,
+                label: 'Invite them to join in',
+                is_correct: true,
+              },
               { sort_order: 2, label: 'Walk past them', is_correct: false },
               { sort_order: 3, label: 'Point and whisper', is_correct: false },
               { sort_order: 4, label: 'Ignore them', is_correct: false },
@@ -513,9 +524,13 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
           round_type: RoundType.Q1_WARMUP,
           sort_order: 1,
           type: QuestionType.MCQ,
-          prompt: 'What is the best first step when you see teasing on the playground?',
+          prompt:
+            'What is the best first step when you see teasing on the playground?',
           options_json: [
-            { label: 'Step in kindly or ask an adult for help', is_correct: true },
+            {
+              label: 'Step in kindly or ask an adult for help',
+              is_correct: true,
+            },
             { label: 'Join in the teasing', is_correct: false },
             { label: 'Cheer for the bully', is_correct: false },
             { label: 'Run away quietly', is_correct: false },
@@ -526,7 +541,8 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
           round_type: RoundType.Q2_DEFENSE,
           sort_order: 2,
           type: QuestionType.FREE_TEXT,
-          prompt: 'Share one way you can make a classmate feel welcome when they are new.',
+          prompt:
+            'Share one way you can make a classmate feel welcome when they are new.',
           options_json: [],
           meta_json: {},
         },
@@ -534,9 +550,13 @@ export async function buildSeedPlan(env?: Partial<SeedEnv>): Promise<SeedPlan> {
           round_type: RoundType.Q3_HOBBY,
           sort_order: 3,
           type: QuestionType.MCQ,
-          prompt: 'How does practicing a hobby like art or music help students?',
+          prompt:
+            'How does practicing a hobby like art or music help students?',
           options_json: [
-            { label: 'It builds confidence and reduces stress', is_correct: true },
+            {
+              label: 'It builds confidence and reduces stress',
+              is_correct: true,
+            },
             { label: 'It makes them boastful', is_correct: false },
             { label: 'It wastes study time', is_correct: false },
             { label: 'It prevents making friends', is_correct: false },
@@ -799,7 +819,8 @@ export async function executeSeed(
   }
 
   // 12. Quizzes (on Chapter 1)
-  const chapter1 = createdChapters.find((c) => c.number === 1) || createdChapters[0];
+  const chapter1 =
+    createdChapters.find((c) => c.number === 1) || createdChapters[0];
   for (const quizPlan of plan.quizzes) {
     const quiz = await prisma.quiz.create({
       data: {

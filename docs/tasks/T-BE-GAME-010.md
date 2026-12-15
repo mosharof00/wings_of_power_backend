@@ -1,6 +1,6 @@
 # T-BE-GAME-010 — Disconnect grace, leave, forfeit
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-010.md`
 **Phase:** 2
 **Depends on:** T-BE-GAME-009
@@ -49,4 +49,10 @@ Implement D19. Leave is immediate. A socket drop waits 15 seconds. Timers never 
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: socket leave sets `left_at` and emits `peer_left`, and the leaver can't buzz or vote (GW:1657-1719). 15s grace with a reconnect snapshot (GW:194-246). TOO_LATE on late submits. 1v1 60s forfeit, both-gone 60s cancel, 5v5 one-sided forfeit (GW:298-366). Leaving SINGLE finishes with a null winner. Unfinished matches are cancelled on boot.
+  - Missing: REST `POST /matches/:id/leave` only sets `left_at` (`game.service.ts:383-418`). It emits no `peer_left`, doesn't re-check presence, and doesn't finish SINGLE.
+  - Missing: `peer_left` is never emitted after grace expires (`markDisconnected`, GW:253-277).
+  - Missing: when a disconnected buzz winner's deadline fires, the steal opens (GW:1041) but no miss is recorded.
+  - `finishMatch` has no check against running twice (see T-BE-GAME-008).
+  - Missing tests: grace timers, forfeit, cancel, SINGLE leave.

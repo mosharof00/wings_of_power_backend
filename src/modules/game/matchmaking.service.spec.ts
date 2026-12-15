@@ -163,6 +163,12 @@ describe('MatchmakingService', () => {
       const bobMember = allMembers.find((m) => m.userId === 'u-2');
       expect(bobMember?.heroId).toBe('hero-bob');
 
+      // T-BE-040: 1v1 jersey numbers are 1 and 2, not 1 and 1
+      const oneVOneNumbers = prisma.gameParticipant.create.mock.calls
+        .map((call: any[]) => call[0].data.jersey_number)
+        .sort();
+      expect(oneVOneNumbers).toEqual([1, 2]);
+
       // Check DB calls
       expect(prisma.gameMatch.create).toHaveBeenCalledWith({
         data: {
@@ -245,6 +251,34 @@ describe('MatchmakingService', () => {
       expect(result?.teams[0].members).toHaveLength(5);
       expect(result?.teams[1].members).toHaveLength(5);
       expect(queueService.getQueue(MatchMode.FIVE_V_FIVE)).toHaveLength(0);
+
+      // T-BE-040: jersey numbers are unique within the match (1-10)
+      const numbers = prisma.gameParticipant.create.mock.calls
+        .map((call: any[]) => call[0].data.jersey_number)
+        .sort((a: number, b: number) => a - b);
+      expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    });
+  });
+
+  describe('practice jersey numbers (T-BE-040)', () => {
+    it('human is #1 and the bot is #2', async () => {
+      prisma.gameMatch.create.mockResolvedValue({
+        id: 'practice-1',
+        teams: [
+          { id: 'ta', label: 'Team A' },
+          { id: 'tb', label: 'Team B' },
+        ],
+      });
+      prisma.gameParticipant.createMany = jest.fn().mockResolvedValue({});
+      prisma.matchmakingTicket.create = jest
+        .fn()
+        .mockResolvedValue({ id: 'ticket-1' });
+
+      await service.createPractice('u-1', 'school-1', 'hero-1');
+
+      const rows = prisma.gameParticipant.createMany.mock.calls[0][0].data;
+      expect(rows.find((r: any) => !r.is_bot).jersey_number).toBe(1);
+      expect(rows.find((r: any) => r.is_bot).jersey_number).toBe(2);
     });
   });
 });

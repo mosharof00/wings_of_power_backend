@@ -25,7 +25,6 @@ describe('Identity journey (e2e)', () => {
   const adminEmail = `admin_${runId}@e2e.test`;
   const adminPassword = 'AdminPassword123!';
   const teacherEmail = `teacher_${runId}@e2e.test`;
-  const teacherPassword = 'TeacherPassword123!';
   const studentUsername = `student_${runId}`;
   const studentPassword = 'StudentPassword123!';
   const schoolName = `E2E School ${runId}`;
@@ -139,60 +138,52 @@ describe('Identity journey (e2e)', () => {
     expect(adminToken).toBeDefined();
   });
 
-  it('2. Invite teacher -> read token -> teacher accepts invite & logs in', async () => {
-    // 2.1 Admin invites teacher
+  it('2. Invite teacher (D55) -> credentials email -> first login activates', async () => {
+    const temporaryPassword = 'TempPass123!';
+
+    // 2.1 Admin invites teacher with a temporary password (D55)
     const inviteRes = await request(app.getHttpServer())
       .post('/api/admin/staff/invite')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
+        name: 'E2E Teacher',
         email: teacherEmail,
+        temporaryPassword,
         canAccessSafeSpace: false,
       })
       .expect(201);
 
     expect(inviteRes.body.success).toBe(true);
+    teacherId = inviteRes.body.data.id;
+    expect(teacherId).toBeDefined();
 
-    // 2.2 Read token intercepted by mail mock and compare hash with DB
-    const teacherRawToken = mailService.getInviteToken(teacherEmail);
-    expect(teacherRawToken).toBeDefined();
+    // 2.2 Credentials email carries the temporary password and sign-in link
+    const credentials = mailService.getStaffCredentials(teacherEmail);
+    expect(credentials).toBeDefined();
+    expect(credentials!.temporaryPassword).toBe(temporaryPassword);
+    expect(credentials!.signInUrl).toContain('/sign-in');
 
-    const inviteRow = await prisma.staffInvite.findFirst({
-      where: { email: teacherEmail },
-      orderBy: { created_at: 'desc' },
-    });
-    expect(inviteRow).toBeDefined();
-    expect(inviteRow!.token_hash).toBe(
-      createHash('sha256').update(teacherRawToken!).digest('hex'),
-    );
+    const invited = await prisma.user.findUnique({ where: { id: teacherId } });
+    expect(invited!.role).toBe('TEACHER');
+    expect(invited!.status).toBe('INVITED');
 
-    // 2.3 Teacher accepts invite
-    const acceptRes = await request(app.getHttpServer())
-      .post('/api/auth/teacher/accept-invite')
-      .send({
-        token: teacherRawToken,
-        name: 'E2E Teacher',
-        password: teacherPassword,
-        confirmPassword: teacherPassword,
-      })
-      .expect(201);
-
-    expect(acceptRes.body.success).toBe(true);
-    expect(acceptRes.body.data.user.role).toBe('TEACHER');
-    expect(acceptRes.body.data.user.status).toBe('ACTIVE');
-    teacherId = acceptRes.body.data.user.id;
-
-    // 2.4 Teacher logs in with staff login
+    // 2.3 First successful staff login flips INVITED -> ACTIVE
     const teacherLoginRes = await request(app.getHttpServer())
       .post('/api/auth/staff/login')
       .send({
         email: teacherEmail,
-        password: teacherPassword,
+        password: temporaryPassword,
       })
       .expect(201);
 
     expect(teacherLoginRes.body.success).toBe(true);
     teacherToken = teacherLoginRes.body.data.accessToken;
     expect(teacherToken).toBeDefined();
+
+    const activated = await prisma.user.findUnique({
+      where: { id: teacherId },
+    });
+    expect(activated!.status).toBe('ACTIVE');
   });
 
   it('3. Admin creates class & receives code', async () => {
@@ -235,6 +226,7 @@ describe('Identity journey (e2e)', () => {
         confirmPassword: studentPassword,
         nickname: 'E2EKid',
         realName: 'E2E Kid Real',
+        age: 9,
       })
       .expect(201);
 

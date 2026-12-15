@@ -54,7 +54,10 @@ export class ThemesService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new HttpException('Theme slug already exists', HttpStatus.CONFLICT);
+        throw new HttpException(
+          'Theme slug already exists',
+          HttpStatus.CONFLICT,
+        );
       }
       throw error;
     }
@@ -87,7 +90,10 @@ export class ThemesService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        throw new HttpException('Theme slug already exists', HttpStatus.CONFLICT);
+        throw new HttpException(
+          'Theme slug already exists',
+          HttpStatus.CONFLICT,
+        );
       }
       throw error;
     }

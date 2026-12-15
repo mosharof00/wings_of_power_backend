@@ -1,6 +1,6 @@
 # T-BE-GAME-013 — Jersey numbers and intro order
 
-**Status:** Not started
+**Status:** not started
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-013.md`
 **Phase:** 3
 **Depends on:** T-BE-GAME-011
@@ -47,4 +47,7 @@ Assign a jersey number when a match is seated, and emit one intro sequence befor
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - There is no `match:intro` event. `match:start` goes straight to the countdown (GW:613-645), and the reconnect snapshot has no intro.
+  - **Bug:** jersey numbers restart at 1 on each team (`matchmaking.service.ts:212, 230`). A 1v1 gives both players #1, a 5v5 has 1-5 twice, and practice gives the human and the bot both #1 (118, 126). The spec needs numbers unique within the match. `match:found` has no `jerseyNumber`.
+  - The `jersey_number` column exists (`schema.prisma:828`), and the snapshot carries it (GW:1855, 1869).

@@ -69,7 +69,8 @@ export class AdminStudentsController {
   }
 
   @ApiOperation({
-    summary: 'Set a temporary student password for staff to share with the child',
+    summary:
+      'Set a temporary student password for staff to share with the child',
   })
   @Post('students/:id/reset-password')
   resetPassword(

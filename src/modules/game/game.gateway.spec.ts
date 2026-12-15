@@ -608,6 +608,7 @@ describe('GameGateway', () => {
         participantId: 'p-new',
         userId: 'u-new',
         deadlineAt: '2026-11-03T12:00:10.000Z',
+        durationMs: 30000,
         newAnswerer: { id: 'p-new', team_id: 't1' },
         match: {
           id: 'm-1',
@@ -647,7 +648,8 @@ describe('GameGateway', () => {
       });
 
       // Resets answer timer
-      expect(scheduleSpy).toHaveBeenCalledWith('m-1', 'r-pass-1', 10000);
+      // D71: the pass window is the match's answerSeconds
+      expect(scheduleSpy).toHaveBeenCalledWith('m-1', 'r-pass-1', 30000);
     });
 
     it('handleVote emits round:vote_update and triggers early resolve when allVoted is true', async () => {
@@ -747,6 +749,108 @@ describe('GameGateway', () => {
         fromUserId: 'u-suggest',
         optionIndex: 2,
       });
+    });
+  });
+
+  describe('match end badges (D70)', () => {
+    let badgesService: { evaluate: jest.Mock };
+    let events: string[];
+
+    beforeEach(() => {
+      badgesService = { evaluate: jest.fn().mockResolvedValue([]) };
+      (gateway as any).badgesService = badgesService;
+      events = [];
+      mockServer.to = jest.fn((room: string) => ({
+        emit: jest.fn((event: string, payload: unknown) => {
+          events.push(`${room}|${event}`);
+          return payload;
+        }),
+      }));
+      prisma.gameParticipant.findMany = jest
+        .fn()
+        .mockResolvedValue([{ user_id: 'u-1' }, { user_id: 'u-2' }]);
+      (gateway as any).roundService = {
+        finishMatch: jest.fn().mockResolvedValue({
+          matchId: 'm-1',
+          winnerTeamId: null,
+        }),
+      };
+    });
+
+    it('evaluates each human seat once (query excludes bots) after match:finished', async () => {
+      await (gateway as any).finishAbandonedMatch('m-1', 'team-a');
+
+      expect(prisma.gameParticipant.findMany).toHaveBeenCalledWith({
+        where: { match_id: 'm-1', is_bot: false, user_id: { not: null } },
+        select: { user_id: true },
+      });
+      expect(badgesService.evaluate).toHaveBeenCalledTimes(2);
+      expect(badgesService.evaluate).toHaveBeenCalledWith('u-1', {
+        source: 'GAME',
+        matchId: 'm-1',
+      });
+      expect(events[0]).toBe('match:m-1|match:finished');
+    });
+
+    it('sends badge:earned only to the earning user, after match:finished', async () => {
+      badgesService.evaluate.mockImplementation(async (userId: string) =>
+        userId === 'u-2'
+          ? [{ id: 'b-1', code: 'SPEAK_UP', title: 'Speak Up', art_url: null }]
+          : [],
+      );
+
+      await (gateway as any).finishAbandonedMatch('m-1', 'team-a');
+
+      expect(events).toEqual([
+        'match:m-1|match:finished',
+        'user:u-2|badge:earned',
+      ]);
+    });
+
+    it('a failing badge check does not stop match:finished or other players', async () => {
+      badgesService.evaluate
+        .mockRejectedValueOnce(new Error('boom'))
+        .mockResolvedValueOnce([]);
+
+      await expect(
+        (gateway as any).finishAbandonedMatch('m-1', 'team-a'),
+      ).resolves.toBeUndefined();
+
+      expect(events).toContain('match:m-1|match:finished');
+      expect(badgesService.evaluate).toHaveBeenCalledTimes(2);
+    });
+
+    it('a CANCELLED (empty) match runs no badge check', async () => {
+      prisma.gameMatch.updateMany.mockResolvedValue({ count: 1 });
+
+      await (gateway as any).finishAbandonedMatch('m-1', 'empty');
+
+      expect((gateway as any).roundService.finishMatch).not.toHaveBeenCalled();
+      expect(badgesService.evaluate).not.toHaveBeenCalled();
+      expect(events).not.toContain('match:m-1|match:finished');
+    });
+  });
+
+  describe('practice bot timing (D71)', () => {
+    it('buzzes at 70% of the buzz window and 30% of the steal window', async () => {
+      prisma.gameParticipant.findFirst.mockResolvedValue({ id: 'bot-1' });
+      jest.spyOn(gateway.roundService, 'getMatchTimers').mockResolvedValue({
+        buzzSeconds: 30,
+        answerSeconds: 30,
+        stealSeconds: 20,
+        defenseSeconds: 150,
+        finalVoteSeconds: 45,
+        shootoutSeconds: 60,
+      });
+      const timerSpy = jest
+        .spyOn(gateway as any, 'setBotTimer')
+        .mockImplementation(() => undefined);
+
+      await (gateway as any).scheduleBotBuzz('m-1', 'r-1');
+      await (gateway as any).scheduleBotBuzz('m-1', 'r-1', 'team-b');
+
+      expect(timerSpy.mock.calls[0][2]).toBe(21000);
+      expect(timerSpy.mock.calls[1][2]).toBe(6000);
     });
   });
 });

@@ -1,6 +1,6 @@
 # T-BE-GAME-007 — Q4 vote, 20 seconds, majority of one
 
-**Status:** Not started
+**Status:** partial
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-007.md`
 **Phase:** 1
 **Depends on:** T-BE-GAME-006
@@ -48,4 +48,9 @@ Three Q4 questions. Buzz to select the team. That team has 20 seconds (D9). Majo
 
 ## Notes
 
--
+- **Audit 2026-12-15 (T-BE-037), from code only.** RS = `src/modules/game/round.service.ts`, GW = `src/modules/game/game.gateway.ts`.
+  - Done: buzz opens a 20s VOTE (RS:433-441), pass is rejected on Q4, each member of the buzzing team votes once (RS:889-916), `round:vote_update` carries no option index, voting resolves early once everyone has voted (GW:1423), bot buzzes at 7s and votes at +2s, Q4 basket gives +3 XP (D41).
+  - Divergence: the code requires a strict majority of submitted votes (RS:1015), so a 2-1-1 split awards nothing. The spec says plurality. T-BE-GAME-012 and decision 8 ("majority") back strict majority, so the spec is out of date.
+  - Divergence: the ball goes to the first voter for the winning option (RS:1034-1044), not to the buzzing participant as the spec says. Logged in OPEN_QUESTIONS.
+  - Missing tests: other-team vote rejected, second vote rejected, zero votes at 20s.
+- **D68 (15 Dec):** the buzzer takes the Q4 shot. Code still gives it to the first winning voter (RS:1034-1044). **Code change pending.**

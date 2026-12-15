@@ -271,7 +271,10 @@ export class AuthService {
   async registerStudent(dto: RegisterStudentDto) {
     this.assertPasswordsMatch(dto.password, dto.confirmPassword);
     if (!Number.isInteger(dto.age) || dto.age < 4 || dto.age > 99) {
-      throw new HttpException('Age must be between 4 and 99', HttpStatus.BAD_REQUEST);
+      throw new HttpException(
+        'Age must be between 4 and 99',
+        HttpStatus.BAD_REQUEST,
+      );
     }
     const resolved = await this.resolveClassCode(dto.code);
     if (resolved.kind !== 'ok') {

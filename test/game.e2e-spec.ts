@@ -81,14 +81,21 @@ describe('Game REST & Socket connect (e2e)', () => {
     studentId = studentLoginRes.body.data.user.id;
 
     const quiz = await prisma.quiz.findFirstOrThrow({
-      where: { kind: QuizKind.CHAPTER, chapter: { story: { school_id: schoolId, status: 'PUBLISHED' } } },
+      where: {
+        kind: QuizKind.CHAPTER,
+        chapter: { story: { school_id: schoolId, status: 'PUBLISHED' } },
+      },
     });
     const eligibilityAttempt = await prisma.quizAttempt.create({
       data: {
-        user_id: studentId, quiz_id: quiz.id,
+        user_id: studentId,
+        quiz_id: quiz.id,
         status: QuizAttemptStatus.COMPLETED,
-        started_at: new Date(), completed_at: new Date(),
-        score_correct: 1, score_total: 1, points_awarded: 0,
+        started_at: new Date(),
+        completed_at: new Date(),
+        score_correct: 1,
+        score_total: 1,
+        points_awarded: 0,
       },
     });
     eligibilityAttemptId = eligibilityAttempt.id;
@@ -170,7 +177,9 @@ describe('Game REST & Socket connect (e2e)', () => {
     // Cleanup matches and tickets created by test
     try {
       if (eligibilityAttemptId) {
-        await prisma.quizAttempt.deleteMany({ where: { id: eligibilityAttemptId } });
+        await prisma.quizAttempt.deleteMany({
+          where: { id: eligibilityAttemptId },
+        });
       }
       const matchIds = [singleMatchId, socketMatchId].filter(Boolean);
       if (matchIds.length > 0) {
@@ -204,6 +213,65 @@ describe('Game REST & Socket connect (e2e)', () => {
     }
 
     await app.close();
+  });
+
+  describe('T-BE-041 game timers per age group (D71)', () => {
+    afterAll(async () => {
+      await prisma.gameTimerConfig.deleteMany({
+        where: { school_id: schoolId },
+      });
+    });
+
+    it('GET returns three age groups with defaults; PATCH saves one; out of range is 400; teacher is 403', async () => {
+      await prisma.gameTimerConfig.deleteMany({
+        where: { school_id: schoolId },
+      });
+
+      const getRes = await request(app.getHttpServer())
+        .get('/api/admin/game/timer-config')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+      const items = getRes.body.data.items;
+      expect(items.map((i: any) => i.ageGroup)).toEqual([
+        'AGE_6_9',
+        'AGE_10_13',
+        'ADULTS',
+      ]);
+      expect(items[0]).toMatchObject({
+        buzzSeconds: 30,
+        answerSeconds: 30,
+        finalVoteSeconds: 45,
+        updatedAt: null,
+      });
+
+      const patchRes = await request(app.getHttpServer())
+        .patch('/api/admin/game/timer-config')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ ageGroup: 'AGE_6_9', buzzSeconds: 40, answerSeconds: 35 })
+        .expect(200);
+      expect(patchRes.body.data).toMatchObject({
+        ageGroup: 'AGE_6_9',
+        buzzSeconds: 40,
+        answerSeconds: 35,
+        stealSeconds: 20,
+      });
+      expect(patchRes.body.data.updatedAt).toBeTruthy();
+
+      await request(app.getHttpServer())
+        .patch('/api/admin/game/timer-config')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ ageGroup: 'AGE_6_9', buzzSeconds: 2 })
+        .expect(400);
+
+      const teacherLogin = await request(app.getHttpServer())
+        .post('/api/auth/staff/login')
+        .send({ email: 'teacher@demo.school', password: 'change-me' })
+        .expect(201);
+      await request(app.getHttpServer())
+        .get('/api/admin/game/timer-config')
+        .set('Authorization', `Bearer ${teacherLogin.body.data.accessToken}`)
+        .expect(403);
+    });
   });
 
   it('1. Patch eligibility config to 0/0/0 for test school', async () => {
@@ -244,6 +312,14 @@ describe('Game REST & Socket connect (e2e)', () => {
     expect(res.body.data.matchId).toBeDefined();
     expect(typeof res.body.data.matchId).toBe('string');
     singleMatchId = res.body.data.matchId;
+
+    // D71: the practice match has its age-group timers fixed at creation
+    const saved = await prisma.gameMatch.findUnique({
+      where: { id: singleMatchId },
+      select: { timer_age_group: true, timers_json: true },
+    });
+    expect(saved?.timer_age_group).toBeTruthy();
+    expect((saved?.timers_json as any)?.buzzSeconds).toBeGreaterThan(10);
   });
 
   it('4. GET /api/game/matches/:id is 200 for participant student, 403 for second student', async () => {
@@ -844,8 +920,9 @@ describe('Game REST & Socket connect (e2e)', () => {
         ['Finalists'],
       );
 
+      const seats: Array<{ id: string }> = [];
       for (let i = 0; i < 5; i++) {
-        await prisma.gameParticipant.create({
+        const seat = await prisma.gameParticipant.create({
           data: {
             match_id: match.id,
             team_id: teams[0].id,
@@ -855,14 +932,17 @@ describe('Game REST & Socket connect (e2e)', () => {
             power_used: false,
           },
         });
+        seats.push(seat);
       }
 
+      // Only the team that buzzed can vote (T-BE-GAME-007): seat 0 buzzed.
       const round = await prisma.gameRound.create({
         data: {
           match_id: match.id,
           round_type: RoundType.Q4_FINALS,
           number: 4,
           phase: GameRoundPhase.VOTE,
+          buzz_winner_id: seats[0].id,
           deadline_at: new Date(Date.now() + 20000),
         },
       });

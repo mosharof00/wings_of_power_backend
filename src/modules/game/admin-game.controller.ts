@@ -14,7 +14,9 @@ import { RolesGuard } from '../../common/guard/role/roles.guard';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AdminMatchQueryDto, UpdateEligibilityConfigDto } from './dto/game.dto';
+import { UpdateTimerConfigDto } from './dto/timer-config.dto';
 import { GameService } from './game.service';
+import { TimerConfigService } from './timer-config.service';
 
 @ApiTags('admin-game')
 @ApiBearerAuth()
@@ -22,7 +24,10 @@ import { GameService } from './game.service';
 @Roles(Role.ADMIN)
 @Controller('admin/game')
 export class AdminGameController {
-  constructor(private readonly gameService: GameService) {}
+  constructor(
+    private readonly gameService: GameService,
+    private readonly timerConfig: TimerConfigService,
+  ) {}
 
   @ApiOperation({ summary: 'List game matches with mode and phase filters' })
   @Get('matches')
@@ -57,5 +62,20 @@ export class AdminGameController {
     @Body() dto: UpdateEligibilityConfigDto,
   ) {
     return this.gameService.updateEligibilityConfig(userId, dto);
+  }
+
+  @ApiOperation({ summary: 'Get game timers per age group (D71)' })
+  @Get('timer-config')
+  getTimerConfig(@GetUser('userId') userId: string) {
+    return this.timerConfig.getConfig(userId);
+  }
+
+  @ApiOperation({ summary: "Update one age group's game timers (D71)" })
+  @Patch('timer-config')
+  updateTimerConfig(
+    @GetUser('userId') userId: string,
+    @Body() dto: UpdateTimerConfigDto,
+  ) {
+    return this.timerConfig.updateConfig(userId, dto);
   }
 }

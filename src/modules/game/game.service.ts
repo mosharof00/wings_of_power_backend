@@ -1,9 +1,16 @@
-import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Optional,
+} from '@nestjs/common';
 import {
   JoinRequestStatus,
   MatchMode,
   TicketStatus,
 } from 'prisma/generated/client';
+import { parseMatchTimers } from './game-timers';
+import { TimerConfigService } from './timer-config.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ProgressService } from '../progress/progress.service';
 import {
@@ -21,6 +28,7 @@ export class GameService {
     private readonly progressService: ProgressService,
     private readonly queueService: QueueService,
     private readonly matchmaking: MatchmakingService,
+    @Optional() private readonly timerConfig?: TimerConfigService,
   ) {}
 
   async getEligibility(userId: string) {
@@ -55,6 +63,10 @@ export class GameService {
 
   async getHowToPlay(userId: string) {
     let kindnessPoints = 50;
+    // D71: show the caller's own age-group timers.
+    const t = this.timerConfig
+      ? (await this.timerConfig.resolveForUser(userId)).timers
+      : parseMatchTimers(null);
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -80,49 +92,47 @@ export class GameService {
           name: 'Warm-Up',
           type: 'Q1_WARMUP',
           questions: 5,
-          buzzTimeSeconds: 10,
-          answerTimeSeconds: 10,
+          buzzTimeSeconds: t.buzzSeconds,
+          answerTimeSeconds: t.answerSeconds,
           pointsPerBasket: 2,
-          description:
-            'Buzz in within 10s, answer MCQ within 10s. Correct answer earns a shot opportunity for 2 XP.',
+          description: `Buzz in within ${t.buzzSeconds}s, answer MCQ within ${t.answerSeconds}s. Correct answer earns a shot opportunity for 2 XP.`,
         },
         {
           quarter: 2,
           name: 'Upstander Defense',
           type: 'Q2_DEFENSE',
           questions: 1,
-          answerTimeSeconds: 60,
+          answerTimeSeconds: t.defenseSeconds,
           kindnessPoints,
-          description: `Free-text kindness response in 60s. Non-empty response awards ${kindnessPoints} kindness points.`,
+          description: `Free-text kindness response in ${t.defenseSeconds}s. Non-empty response awards ${kindnessPoints} kindness points.`,
         },
         {
           quarter: 3,
           name: 'Hobby Trivia',
           type: 'Q3_HOBBY',
           questions: 5,
-          buzzTimeSeconds: 10,
-          answerTimeSeconds: 10,
+          buzzTimeSeconds: t.buzzSeconds,
+          answerTimeSeconds: t.answerSeconds,
           pointsPerBasket: 2,
-          description:
-            'Buzz in within 10s, answer hobby trivia MCQ within 10s. Correct answer earns a shot opportunity for 2 XP.',
+          description: `Buzz in within ${t.buzzSeconds}s, answer hobby trivia MCQ within ${t.answerSeconds}s. Correct answer earns a shot opportunity for 2 XP.`,
         },
         {
           quarter: 4,
           name: 'Championship',
           type: 'Q4_CHAMPIONSHIP',
           questions: 3,
-          voteTimeSeconds: 20,
+          voteTimeSeconds: t.finalVoteSeconds,
           pointsPerBasket: 3,
-          description:
-            'Team discussion and majority vote within 20s for 3 questions. Made basket awards 3 XP.',
+          description: `Team discussion and majority vote within ${t.finalVoteSeconds}s for 3 questions. Made basket awards 3 XP.`,
         },
       ],
       rules: {
-        buzzTimeSeconds: 10,
-        answerTimeSeconds: 10,
-        q2TimeSeconds: 60,
-        q4VoteTimeSeconds: 20,
-        shootoutTimeSeconds: 60,
+        buzzTimeSeconds: t.buzzSeconds,
+        answerTimeSeconds: t.answerSeconds,
+        stealTimeSeconds: t.stealSeconds,
+        q2TimeSeconds: t.defenseSeconds,
+        q4VoteTimeSeconds: t.finalVoteSeconds,
+        shootoutTimeSeconds: t.shootoutSeconds,
         kindnessPoints,
         xpPerBasketQ1Q3: 2,
         xpPerBasketQ4: 3,
