@@ -1109,5 +1109,142 @@ describe('Game REST & Socket connect (e2e)', () => {
       });
       app.get(GameGateway).clearTimer(match.id);
     }, 20000);
+
+    /** Two fresh students seated 1v1 in a PLAYING match (T-BE-043). */
+    async function seat1v1(tag: string, names: [string, string]) {
+      const hash = await bcrypt.hash('change-me', 10);
+      const { match, teams } = await createMatchWithTeams(MatchMode.ONE_V_ONE, [
+        'Team A',
+        'Team B',
+      ]);
+      const users: any[] = [];
+      const seats: any[] = [];
+      for (const [i, nickname] of names.entries()) {
+        const user = await prisma.user.create({
+          data: {
+            username: `${tag}_${i}_${runId}`,
+            password_hash: hash,
+            role: Role.STUDENT,
+            status: UserStatus.ACTIVE,
+            nickname,
+            school_id: schoolId,
+          },
+        });
+        users.push(user);
+        seats.push(
+          await prisma.gameParticipant.create({
+            data: {
+              match_id: match.id,
+              team_id: teams[i].id,
+              user_id: user.id,
+              is_bot: false,
+              jersey_number: i + 1,
+              is_connected: true,
+              power_used: false,
+            },
+          }),
+        );
+      }
+      return { match, teams, users, seats };
+    }
+
+    async function stopMatch(matchId: string) {
+      await prisma.gameMatch.update({
+        where: { id: matchId },
+        data: { phase: MatchPhase.FINISHED, finished_at: new Date() },
+      });
+      app.get(GameGateway).clearTimer(matchId);
+    }
+
+    it('14. REST leave (D74): the other player gets match:peer_left LEFT once; the leaver does not', async () => {
+      const { match, users } = await seat1v1('rest_leave', ['Alex', 'Casey']);
+      const sockets = [
+        await connectSocket(users[0]),
+        await connectSocket(users[1]),
+      ];
+      const heard = sockets.map(() => [] as any[]);
+      sockets.forEach((s, i) =>
+        s.on('match:peer_left', (p) => heard[i].push(p)),
+      );
+      const token = jwtService.sign({ sub: users[0].id, role: Role.STUDENT });
+
+      const first = await request(app.getHttpServer())
+        .post(`/api/game/matches/${match.id}/leave`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(201);
+      expect(first.body.success).toBe(true);
+      await request(app.getHttpServer())
+        .post(`/api/game/matches/${match.id}/leave`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(201);
+      await new Promise((r) => setTimeout(r, 400));
+
+      expect(heard[1]).toEqual([
+        { userId: users[0].id, nickname: 'Alex', reason: 'LEFT' },
+      ]);
+      expect(heard[0]).toEqual([]);
+      const seat = await prisma.gameParticipant.findFirst({
+        where: { match_id: match.id, user_id: users[0].id },
+      });
+      expect(seat?.left_at).not.toBeNull();
+
+      await stopMatch(match.id);
+    }, 15000);
+
+    it('15. Q2 Defense (D74): the first answer only waits; then each player gets only their own result', async () => {
+      const { match, users } = await seat1v1('q2_private', ['Alex', 'Casey']);
+      const round = await prisma.gameRound.create({
+        data: {
+          match_id: match.id,
+          number: 1,
+          round_type: RoundType.Q2_DEFENSE,
+          phase: GameRoundPhase.ANSWER,
+          deadline_at: new Date(Date.now() + 60000),
+        },
+      });
+      const sockets = [
+        await connectSocket(users[0]),
+        await connectSocket(users[1]),
+      ];
+      const heard = sockets.map(() => [] as Array<[string, any]>);
+      sockets.forEach((s, i) => {
+        s.on('round:waiting', (p) => heard[i].push(['round:waiting', p]));
+        s.on('round:answer_result', (p) =>
+          heard[i].push(['round:answer_result', p]),
+        );
+      });
+
+      sockets[0].emit('round:answer', {
+        roundId: round.id,
+        freeText: 'I would sit with them at lunch.',
+      });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(heard[0]).toEqual([
+        ['round:waiting', { roundId: round.id, reason: 'OPPONENT' }],
+      ]);
+      expect(heard[1]).toEqual([]);
+
+      sockets[1].emit('round:answer', {
+        roundId: round.id,
+        freeText: 'I would tell a teacher.',
+      });
+      await new Promise((r) => setTimeout(r, 800));
+
+      for (const [i, user] of users.entries()) {
+        const results = heard[i].filter(
+          ([name]) => name === 'round:answer_result',
+        );
+        expect(results).toHaveLength(1);
+        expect(results[0][1]).toMatchObject({
+          roundId: round.id,
+          userId: user.id,
+          correct: true,
+          kindnessDelta: 50,
+        });
+      }
+      expect(JSON.stringify(heard)).not.toMatch(/lunch|teacher/);
+
+      await stopMatch(match.id);
+    }, 15000);
   });
 });

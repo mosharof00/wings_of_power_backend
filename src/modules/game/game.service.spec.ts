@@ -459,6 +459,32 @@ describe('GameService', () => {
       });
     });
 
+    it('leave runs the shared gateway leave (peer_left, presence) when the gateway is there', async () => {
+      const gateway = { leaveMatchFor: jest.fn().mockResolvedValue(true) };
+      const withGateway = new GameService(
+        prisma as unknown as PrismaService,
+        progressService as unknown as ProgressService,
+        queueService,
+        matchmaking as unknown as MatchmakingService,
+        undefined,
+        gateway as any,
+      );
+      const leftAt = new Date();
+      prisma.gameMatch.findUnique.mockResolvedValueOnce(activeMatch);
+      (prisma.gameParticipant as Record<string, jest.Mock>).findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 'participant-1', left_at: leftAt });
+
+      const res = await withGateway.leaveMatch('student-1', 'match-1');
+
+      expect(gateway.leaveMatchFor).toHaveBeenCalledWith(
+        'student-1',
+        'match-1',
+      );
+      expect(prisma.gameParticipant.update).not.toHaveBeenCalled();
+      expect(res.leftAt).toBe(leftAt);
+    });
+
     it('leave throws 403 if not participant', async () => {
       prisma.gameMatch.findUnique.mockResolvedValueOnce(activeMatch);
       await expect(service.leaveMatch('intruder', 'match-1')).rejects.toThrow(

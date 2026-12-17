@@ -287,12 +287,28 @@ export class GameGateway
           },
         },
       },
+      include: {
+        user: { select: { nickname: true } },
+        match: { select: { phase: true } },
+      },
     });
     if (!active) return;
-    await this.prisma.gameParticipant.update({
-      where: { id: active.id },
+    const dropped = await this.prisma.gameParticipant.updateMany({
+      where: { id: active.id, is_connected: true },
       data: { is_connected: false },
     });
+    // D74: the others hear once that this seat dropped, after the grace.
+    if (
+      dropped.count &&
+      (active.match?.phase === MatchPhase.COUNTDOWN ||
+        active.match?.phase === MatchPhase.PLAYING)
+    ) {
+      this.server?.to(`match:${active.match_id}`).emit('match:peer_left', {
+        userId,
+        nickname: active.user?.nickname ?? null,
+        reason: 'DISCONNECTED',
+      });
+    }
     await this.evaluatePresence(active.match_id);
   }
 
@@ -964,6 +980,8 @@ export class GameGateway
     this.scheduleRoundTimer(matchId, roundId, timing.durationMs);
     if (timing.phase === GameRoundPhase.BUZZ)
       await this.scheduleBotBuzz(matchId, roundId);
+    else if (round.round_type === RoundType.Q2_DEFENSE)
+      await this.scheduleBotDefense(matchId, roundId);
   }
 
   scheduleRoundTimer(
@@ -1062,26 +1080,69 @@ export class GameGateway
     }
   }
 
+  /**
+   * Q2 Defense progress (D64, D74). While other connected humans are still
+   * writing, the submitter gets `round:waiting`. Once everyone is done (or
+   * time is up), each submitter gets their own `round:answer_result`, then
+   * the first connected human with a non-empty answer takes the shot.
+   */
   private async handleDefenseProgress(
     matchId: string,
     roundId: string,
     timedOut = false,
+    submitterId?: string,
   ): Promise<void> {
     const players = await this.prisma.gameParticipant.findMany({
       where: { match_id: matchId, is_bot: false, left_at: null },
     });
-    const answers = await this.prisma.gameAnswer.findMany({
+    let answers = await this.prisma.gameAnswer.findMany({
       where: { round_id: roundId },
       orderBy: { submitted_at: 'asc' },
     });
-    if (
-      !timedOut &&
-      players.some(
-        (player) =>
-          !answers.some((answer) => answer.participant_id === player.id),
-      )
-    )
+    const pending = players.filter(
+      (player) =>
+        player.is_connected !== false &&
+        !answers.some((answer) => answer.participant_id === player.id),
+    );
+    if (!timedOut && pending.length) {
+      const submitter = players.find((player) => player.id === submitterId);
+      if (submitter?.user_id) {
+        const reason = pending.some(
+          (player) => player.team_id === submitter.team_id,
+        )
+          ? 'TEAMMATE'
+          : 'OPPONENT';
+        this.server
+          ?.to(`user:${submitter.user_id}`)
+          .emit('round:waiting', { roundId, reason });
+      }
       return;
+    }
+
+    // The practice bot answers now if the humans finished first.
+    this.clearBotTimer(matchId);
+    if (await this.submitBotDefense(matchId, roundId)) {
+      answers = await this.prisma.gameAnswer.findMany({
+        where: { round_id: roundId },
+        orderBy: { submitted_at: 'asc' },
+      });
+    }
+
+    const kindness = await this.roundService.getDefenseKindness(roundId);
+    const scores = await this.roundService.getTeamScores(matchId);
+    for (const answer of answers) {
+      const player = players.find((p) => p.id === answer.participant_id);
+      if (!player?.user_id) continue;
+      this.server?.to(`user:${player.user_id}`).emit('round:answer_result', {
+        roundId,
+        userId: player.user_id,
+        participantId: player.id,
+        correct: answer.is_correct,
+        scores,
+        kindnessDelta: kindness.get(player.user_id) ?? 0,
+      });
+    }
+
     const shooter = answers.find(
       (answer) =>
         answer.is_correct &&
@@ -1095,6 +1156,52 @@ export class GameGateway
     } else {
       await this.finishQuestion(matchId, roundId);
     }
+  }
+
+  /** The practice bot's Defense answer (D74). Never blocks the humans. */
+  static readonly BOT_DEFENSE_ANSWER =
+    'I would sit with Harold and tell them to stop.';
+  static readonly BOT_DEFENSE_DELAY_MS = 5000;
+
+  private async scheduleBotDefense(
+    matchId: string,
+    roundId: string,
+  ): Promise<void> {
+    const bot = await this.prisma.gameParticipant.findFirst({
+      where: { match_id: matchId, is_bot: true },
+      select: { id: true },
+    });
+    if (!bot) return;
+    this.setBotTimer(
+      matchId,
+      roundId,
+      GameGateway.BOT_DEFENSE_DELAY_MS,
+      async () => {
+        await this.submitBotDefense(matchId, roundId);
+      },
+    );
+  }
+
+  /** Returns true when the bot answered just now. */
+  private async submitBotDefense(
+    matchId: string,
+    roundId: string,
+  ): Promise<boolean> {
+    const bot = await this.prisma.gameParticipant.findFirst({
+      where: { match_id: matchId, is_bot: true },
+      select: { id: true },
+    });
+    if (!bot) return false;
+    const answered = await this.prisma.gameAnswer.findFirst({
+      where: { round_id: roundId, participant_id: bot.id },
+    });
+    if (answered) return false;
+    await this.roundService.submitQ2Answer(
+      roundId,
+      bot.id,
+      GameGateway.BOT_DEFENSE_ANSWER,
+    );
+    return true;
   }
 
   private async openShootout(
@@ -1193,12 +1300,20 @@ export class GameGateway
     ) {
       await this.handleDefenseProgress(matchId, roundId, true);
     } else if (round.phase === GameRoundPhase.ANSWER && round.buzz_winner) {
+      // D74: running out of answer time is a saved miss everyone can see.
+      const miss = await this.roundService.recordAnswerTimeout(
+        roundId,
+        round.buzz_winner.id,
+      );
+      this.server?.to(`match:${matchId}`).emit('round:answer_result', miss);
       await this.openSteal(matchId, roundId, round.buzz_winner.team_id);
     } else if (round.phase === GameRoundPhase.SHOOTOUT) {
-      const scores = await this.roundService.getTeamScores(matchId);
-      this.server
-        ?.to(`match:${matchId}`)
-        .emit('shootout:result', { made: false, xp: 0, teamScores: scores });
+      // D74: a timed-out shot is saved as a miss; a swipe that already
+      // claimed the shot wins and this does nothing.
+      const miss = await this.roundService.timeoutShootout(roundId);
+      if (!miss) return;
+      this.clearBotTimer(matchId);
+      this.server?.to(`match:${matchId}`).emit('shootout:result', miss);
       await this.finishQuestion(matchId, roundId, 1400);
     } else {
       await this.finishQuestion(matchId, roundId);
@@ -1412,15 +1527,22 @@ export class GameGateway
           );
         }
 
-        if (this.server) {
-          this.server
-            .to(`match:${round.match_id}`)
-            .emit('round:answer_result', answerResult);
+        if (round.round_type === RoundType.Q2_DEFENSE) {
+          // D74: Q2 results are private and revealed once everyone is done.
+          await this.handleDefenseProgress(
+            round.match_id,
+            data.roundId,
+            false,
+            participant.id,
+          );
+          return;
         }
 
-        if (round.round_type === RoundType.Q2_DEFENSE) {
-          await this.handleDefenseProgress(round.match_id, data.roundId);
-        } else if (answerResult.correct) {
+        this.server
+          ?.to(`match:${round.match_id}`)
+          .emit('round:answer_result', answerResult);
+
+        if (answerResult.correct) {
           await this.openShootout(round.match_id, data.roundId, participant.id);
         } else {
           await this.openSteal(
@@ -1827,10 +1949,19 @@ export class GameGateway
     if (!userId || !data?.matchId) {
       return false;
     }
+    await client.leave(`match:${data.matchId}`);
+    return this.leaveMatchFor(userId, data.matchId);
+  }
 
+  /**
+   * One leave path for `match:leave` and `POST /api/game/matches/:id/leave`
+   * (D19, D74). Sets `left_at` once; a repeated leave changes nothing and
+   * sends nothing. Returns false when the user has no seat in the match.
+   */
+  async leaveMatchFor(userId: string, matchId: string): Promise<boolean> {
     const participant = await this.prisma.gameParticipant.findFirst({
       where: {
-        match_id: data.matchId,
+        match_id: matchId,
         user_id: userId,
       },
       include: {
@@ -1847,6 +1978,9 @@ export class GameGateway
     if (!participant) {
       return false;
     }
+    if (participant.left_at) {
+      return true;
+    }
 
     await this.prisma.gameParticipant.update({
       where: { id: participant.id },
@@ -1856,10 +1990,10 @@ export class GameGateway
       },
     });
 
-    await client.leave(`match:${data.matchId}`);
+    this.server?.in?.(`user:${userId}`)?.socketsLeave?.(`match:${matchId}`);
 
     if (participant.match.phase === MatchPhase.QUEUED) {
-      await this.cancelReadyRoom(data.matchId);
+      await this.cancelReadyRoom(matchId);
       return true;
     }
 
@@ -1868,17 +2002,21 @@ export class GameGateway
       (participant.match.phase === MatchPhase.PLAYING ||
         participant.match.phase === MatchPhase.COUNTDOWN)
     ) {
-      await this.finishAbandonedMatch(data.matchId);
+      await this.finishAbandonedMatch(matchId);
       return true;
     }
 
-    if (this.server) {
-      this.server.to(`match:${data.matchId}`).emit('match:peer_left', {
+    if (
+      participant.match.phase === MatchPhase.PLAYING ||
+      participant.match.phase === MatchPhase.COUNTDOWN
+    ) {
+      this.server?.to(`match:${matchId}`).emit('match:peer_left', {
         userId: participant.user_id,
         nickname: participant.user?.nickname ?? null,
+        reason: 'LEFT',
       });
     }
-    await this.evaluatePresence(data.matchId);
+    await this.evaluatePresence(matchId);
     return true;
   }
 

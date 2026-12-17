@@ -566,6 +566,68 @@ export class RoundService {
     };
   }
 
+  /**
+   * D74: the buzz winner's answer time ran out. Save a miss once (no option,
+   * not correct) and return the `round:answer_result` payload with
+   * `timedOut: true`.
+   */
+  async recordAnswerTimeout(roundId: string, participantId: string) {
+    const round = await this.prisma.gameRound.findUnique({
+      where: { id: roundId },
+      include: { match: { include: { participants: true } } },
+    });
+    if (!round) {
+      throw new GameError('NOT_FOUND', 'Round not found');
+    }
+    const participant = round.match.participants.find(
+      (p) => p.id === participantId,
+    );
+    const existing = await this.prisma.gameAnswer.findFirst({
+      where: { round_id: roundId, participant_id: participantId },
+    });
+    if (!existing) {
+      await this.prisma.gameAnswer.create({
+        data: {
+          round_id: roundId,
+          participant_id: participantId,
+          option_index: null,
+          is_correct: false,
+          submitted_at: new Date(),
+        },
+      });
+    }
+    const scores = await this.getTeamScores(round.match_id);
+    return {
+      roundId,
+      userId: participant?.user_id ?? null,
+      participantId,
+      correct: false,
+      scores,
+      kindnessDelta: 0,
+      timedOut: true,
+    };
+  }
+
+  /** Kindness each student earned in one Q2 round, from the ledger (D74). */
+  async getDefenseKindness(roundId: string): Promise<Map<string, number>> {
+    const rows = await this.prisma.pointsLedger.findMany({
+      where: {
+        source: PointsSource.GAME_KINDNESS,
+        ref_type: 'GameRound',
+        ref_id: roundId,
+      },
+      select: { user_id: true, kindness_amount: true },
+    });
+    const totals = new Map<string, number>();
+    for (const row of rows) {
+      totals.set(
+        row.user_id,
+        (totals.get(row.user_id) ?? 0) + row.kindness_amount,
+      );
+    }
+    return totals;
+  }
+
   async submitQ2Answer(
     roundId: string,
     participantId: string,
@@ -622,7 +684,20 @@ export class RoundService {
         },
       });
 
-      if (!isNonEmpty || !participant.user_id) return 0;
+      if (!isNonEmpty) return 0;
+      if (!participant.user_id) {
+        // D74: the practice bot's team gets the round amount on the team
+        // score; a bot has no user, so it gets no ledger row.
+        const botRule = await tx.pointRule.findFirst({
+          where: { school_id: round.match.school_id, key: 'KINDNESS_ROUND' },
+        });
+        const botAmount = botRule?.value_int ?? 50;
+        await tx.gameTeam.update({
+          where: { id: participant.team_id },
+          data: { score_kindness: { increment: botAmount } },
+        });
+        return botAmount;
+      }
       const reference = {
         user_id: participant.user_id,
         source: PointsSource.GAME_KINDNESS,
@@ -1407,6 +1482,42 @@ export class RoundService {
     };
   }
 
+  /**
+   * D74: a shot that runs out of time is a saved miss. Claims the round the
+   * same way a swipe does, so a swipe and a timeout can't both count.
+   * Returns null when a swipe already resolved the shot.
+   */
+  async timeoutShootout(roundId: string) {
+    const round = await this.prisma.gameRound.findUnique({
+      where: { id: roundId },
+    });
+    if (!round || !round.buzz_winner_id) return null;
+    const shooterId = round.buzz_winner_id;
+    const multiplier = round.round_type === RoundType.Q4_FINALS ? 3 : 2;
+
+    const saved = await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.gameRound.updateMany({
+        where: { id: roundId, phase: GameRoundPhase.SHOOTOUT },
+        data: { phase: GameRoundPhase.COMPLETE },
+      });
+      if (!claimed.count) return false;
+      await tx.gameShootout.create({
+        data: {
+          round_id: roundId,
+          shooter_participant_id: shooterId,
+          made: false,
+          xp_awarded: 0,
+          multiplier,
+        },
+      });
+      return true;
+    });
+    if (!saved) return null;
+
+    const teamScores = await this.getTeamScores(round.match_id);
+    return { made: false, xp: 0, teamScores };
+  }
+
   async completeRound(roundId: string) {
     const round = await this.prisma.gameRound.update({
       where: { id: roundId },
@@ -1489,15 +1600,64 @@ export class RoundService {
       {} as Record<string, number>,
     );
 
+    const players = await this.getPlayerKindness(matchId);
+
     this.matchTimers.delete(matchId);
     return {
       matchId,
       winnerTeamId,
       scores,
       kindness,
+      players,
       match: updatedMatch,
       alreadyFinished,
     };
+  }
+
+  /**
+   * D74: each human's `GAME_KINDNESS` total for this match, for
+   * `match:finished.players`. Bots are left out.
+   */
+  async getPlayerKindness(matchId: string) {
+    const [seats, rounds] = await Promise.all([
+      this.prisma.gameParticipant.findMany({
+        where: { match_id: matchId, is_bot: false, user_id: { not: null } },
+        include: {
+          user: { select: { nickname: true, avatar_url: true } },
+        },
+        orderBy: { jersey_number: 'asc' },
+      }),
+      this.prisma.gameRound.findMany({
+        where: { match_id: matchId },
+        select: { id: true },
+      }),
+    ]);
+    const roundIds = rounds.map((r) => r.id);
+    const ledger = roundIds.length
+      ? await this.prisma.pointsLedger.findMany({
+          where: {
+            source: PointsSource.GAME_KINDNESS,
+            ref_type: 'GameRound',
+            ref_id: { in: roundIds },
+          },
+          select: { user_id: true, kindness_amount: true },
+        })
+      : [];
+    const totals = new Map<string, number>();
+    for (const row of ledger) {
+      totals.set(
+        row.user_id,
+        (totals.get(row.user_id) ?? 0) + row.kindness_amount,
+      );
+    }
+    return seats.map((seat) => ({
+      participantId: seat.id,
+      userId: seat.user_id,
+      nickname: seat.user?.nickname ?? null,
+      avatarUrl: seat.user?.avatar_url ?? null,
+      teamId: seat.team_id,
+      kindness: totals.get(seat.user_id as string) ?? 0,
+    }));
   }
 
   async enterSafeSpace(userId: string, matchId?: string) {

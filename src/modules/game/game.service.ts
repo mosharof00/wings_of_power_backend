@@ -18,6 +18,7 @@ import {
   JoinQueueDto,
   UpdateEligibilityConfigDto,
 } from './dto/game.dto';
+import { GameGateway } from './game.gateway';
 import { MatchmakingService } from './matchmaking.service';
 import { QueueService } from './queue.service';
 
@@ -29,6 +30,7 @@ export class GameService {
     private readonly queueService: QueueService,
     private readonly matchmaking: MatchmakingService,
     @Optional() private readonly timerConfig?: TimerConfigService,
+    @Optional() private readonly gateway?: GameGateway,
   ) {}
 
   async getEligibility(userId: string) {
@@ -408,13 +410,24 @@ export class GameService {
       );
     }
 
-    const updated = await this.prisma.gameParticipant.update({
-      where: { id: participant.id },
-      data: {
-        left_at: new Date(),
-        is_connected: false,
-      },
-    });
+    // D74: the REST leave runs the same steps as `match:leave` (peer_left,
+    // presence check, practice finish). A repeated leave changes nothing.
+    let updated = participant;
+    if (this.gateway) {
+      await this.gateway.leaveMatchFor(userId, matchId);
+      updated =
+        (await this.prisma.gameParticipant.findUnique({
+          where: { id: participant.id },
+        })) ?? participant;
+    } else if (!participant.left_at) {
+      updated = await this.prisma.gameParticipant.update({
+        where: { id: participant.id },
+        data: {
+          left_at: new Date(),
+          is_connected: false,
+        },
+      });
+    }
 
     return {
       success: true,

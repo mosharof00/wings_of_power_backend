@@ -87,6 +87,7 @@ describe('GameGateway', () => {
       to: jest.fn().mockReturnThis(),
       in: jest.fn().mockReturnValue({
         socketsJoin: jest.fn(),
+        socketsLeave: jest.fn(),
       }),
       emit: jest.fn(),
     };
@@ -280,7 +281,50 @@ describe('GameGateway', () => {
       expect(mockServer.emit).toHaveBeenCalledWith('match:peer_left', {
         userId: 'student-leaving',
         nickname: 'Speedy',
+        reason: 'LEFT',
       });
+    });
+
+    it('the REST path (leaveMatchFor) moves every socket out of the room', async () => {
+      prisma.gameParticipant.findFirst.mockResolvedValue({
+        id: 'participant-1',
+        match_id: 'match-xyz',
+        user_id: 'student-leaving',
+        left_at: null,
+        user: { id: 'student-leaving', nickname: 'Speedy' },
+        match: { id: 'match-xyz', phase: MatchPhase.PLAYING },
+      });
+
+      await expect(
+        gateway.leaveMatchFor('student-leaving', 'match-xyz'),
+      ).resolves.toBe(true);
+
+      expect(mockServer.in).toHaveBeenCalledWith('user:student-leaving');
+      expect(
+        mockServer.in.mock.results[0].value.socketsLeave,
+      ).toHaveBeenCalledWith('match:match-xyz');
+      expect(mockServer.emit).toHaveBeenCalledWith(
+        'match:peer_left',
+        expect.objectContaining({ reason: 'LEFT' }),
+      );
+    });
+
+    it('a second leave changes nothing and sends nothing', async () => {
+      prisma.gameParticipant.findFirst.mockResolvedValue({
+        id: 'participant-1',
+        match_id: 'match-xyz',
+        user_id: 'student-leaving',
+        left_at: new Date(),
+        user: { id: 'student-leaving', nickname: 'Speedy' },
+        match: { id: 'match-xyz', phase: MatchPhase.PLAYING },
+      });
+
+      await expect(
+        gateway.leaveMatchFor('student-leaving', 'match-xyz'),
+      ).resolves.toBe(true);
+
+      expect(prisma.gameParticipant.update).not.toHaveBeenCalled();
+      expect(mockServer.emit).not.toHaveBeenCalled();
     });
   });
 
@@ -953,6 +997,257 @@ describe('GameGateway', () => {
 
       expect(timerSpy.mock.calls[0][2]).toBe(21000);
       expect(timerSpy.mock.calls[1][2]).toBe(6000);
+    });
+  });
+  describe('Live-game gaps (D74, T-BE-043)', () => {
+    let events: { room: string; event: string; payload: any }[];
+
+    beforeEach(() => {
+      events = [];
+      mockServer.to = jest.fn((room: string) => ({
+        emit: jest.fn((event: string, payload: unknown) => {
+          events.push({ room, event, payload });
+        }),
+      }));
+      prisma.gameAnswer.findMany = jest.fn();
+      prisma.gameParticipant.findMany = jest.fn();
+    });
+
+    it('grace expiry tells the others once that the seat dropped', async () => {
+      prisma.gameParticipant.findFirst.mockResolvedValue({
+        id: 'p-1',
+        match_id: 'm-1',
+        user: { nickname: 'Alex' },
+        match: { phase: MatchPhase.PLAYING },
+      });
+      prisma.gameParticipant.updateMany
+        .mockResolvedValueOnce({ count: 1 })
+        .mockResolvedValueOnce({ count: 0 });
+
+      await (gateway as any).markDisconnected('u-1');
+      await (gateway as any).markDisconnected('u-1');
+
+      expect(prisma.gameParticipant.updateMany).toHaveBeenCalledWith({
+        where: { id: 'p-1', is_connected: true },
+        data: { is_connected: false },
+      });
+      expect(events).toEqual([
+        {
+          room: 'match:m-1',
+          event: 'match:peer_left',
+          payload: { userId: 'u-1', nickname: 'Alex', reason: 'DISCONNECTED' },
+        },
+      ]);
+    });
+
+    it('a buzz winner who runs out of time gets a visible miss, then the steal opens', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'r-1',
+        phase: 'ANSWER',
+        round_type: 'Q1_WARMUP',
+        deadline_at: new Date(Date.now() - 1000),
+        buzz_winner: { id: 'p-1', team_id: 't-a' },
+      });
+      const miss = { roundId: 'r-1', correct: false, timedOut: true };
+      jest
+        .spyOn(gateway.roundService, 'recordAnswerTimeout')
+        .mockResolvedValue(miss as any);
+      const steal = jest
+        .spyOn(gateway as any, 'openSteal')
+        .mockImplementation(async () => {
+          events.push({ room: '-', event: 'steal', payload: null });
+        });
+
+      await gateway.handleRoundTimeout('m-1', 'r-1');
+
+      expect(gateway.roundService.recordAnswerTimeout).toHaveBeenCalledWith(
+        'r-1',
+        'p-1',
+      );
+      expect(steal).toHaveBeenCalledWith('m-1', 'r-1', 't-a');
+      expect(events.map((e) => e.event)).toEqual([
+        'round:answer_result',
+        'steal',
+      ]);
+      expect(events[0].payload).toBe(miss);
+    });
+
+    it('a timed-out shot is sent and saved as a miss; nothing happens if the swipe won', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'r-1',
+        phase: 'SHOOTOUT',
+        deadline_at: new Date(Date.now() - 1000),
+        buzz_winner: { id: 'p-1', team_id: 't-a' },
+      });
+      const timeout = jest
+        .spyOn(gateway.roundService, 'timeoutShootout')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ made: false, xp: 0, teamScores: {} });
+      const finish = jest
+        .spyOn(gateway as any, 'finishQuestion')
+        .mockResolvedValue(undefined);
+
+      await gateway.handleRoundTimeout('m-1', 'r-1');
+      expect(events).toEqual([]);
+      expect(finish).not.toHaveBeenCalled();
+
+      await gateway.handleRoundTimeout('m-1', 'r-1');
+      expect(timeout).toHaveBeenCalledTimes(2);
+      expect(events).toEqual([
+        {
+          room: 'match:m-1',
+          event: 'shootout:result',
+          payload: { made: false, xp: 0, teamScores: {} },
+        },
+      ]);
+      expect(finish).toHaveBeenCalledWith('m-1', 'r-1', 1400);
+    });
+
+    describe('Q2 Defense', () => {
+      const humans = [
+        { id: 'p-1', user_id: 'u-1', team_id: 't-a', is_connected: true },
+        { id: 'p-2', user_id: 'u-2', team_id: 't-b', is_connected: true },
+      ];
+      let shootout: jest.SpyInstance;
+
+      beforeEach(() => {
+        prisma.gameParticipant.findMany.mockResolvedValue(humans);
+        prisma.gameParticipant.findFirst.mockResolvedValue(null); // no bot
+        jest
+          .spyOn(gateway.roundService, 'getDefenseKindness')
+          .mockResolvedValue(new Map([['u-1', 50]]));
+        jest.spyOn(gateway.roundService, 'getTeamScores').mockResolvedValue({});
+        shootout = jest
+          .spyOn(gateway as any, 'openShootout')
+          .mockResolvedValue(undefined);
+      });
+
+      it('the first submitter only gets round:waiting; nobody sees a result yet', async () => {
+        prisma.gameAnswer.findMany.mockResolvedValue([
+          { participant_id: 'p-1', is_correct: true },
+        ]);
+
+        await (gateway as any).handleDefenseProgress(
+          'm-1',
+          'r-1',
+          false,
+          'p-1',
+        );
+
+        expect(events).toEqual([
+          {
+            room: 'user:u-1',
+            event: 'round:waiting',
+            payload: { roundId: 'r-1', reason: 'OPPONENT' },
+          },
+        ]);
+        expect(shootout).not.toHaveBeenCalled();
+      });
+
+      it('says TEAMMATE while a teammate is still writing', async () => {
+        prisma.gameParticipant.findMany.mockResolvedValue([
+          ...humans,
+          { id: 'p-3', user_id: 'u-3', team_id: 't-a', is_connected: true },
+        ]);
+        prisma.gameAnswer.findMany.mockResolvedValue([
+          { participant_id: 'p-1', is_correct: true },
+          { participant_id: 'p-2', is_correct: true },
+        ]);
+
+        await (gateway as any).handleDefenseProgress(
+          'm-1',
+          'r-1',
+          false,
+          'p-1',
+        );
+
+        expect(events[0].payload.reason).toBe('TEAMMATE');
+      });
+
+      it('once everyone is done, each submitter gets only their own result', async () => {
+        prisma.gameAnswer.findMany.mockResolvedValue([
+          { participant_id: 'p-1', is_correct: true },
+          { participant_id: 'p-2', is_correct: false },
+        ]);
+
+        await (gateway as any).handleDefenseProgress(
+          'm-1',
+          'r-1',
+          false,
+          'p-2',
+        );
+
+        expect(events.every((e) => e.room.startsWith('user:'))).toBe(true);
+        expect(events).toEqual([
+          {
+            room: 'user:u-1',
+            event: 'round:answer_result',
+            payload: {
+              roundId: 'r-1',
+              userId: 'u-1',
+              participantId: 'p-1',
+              correct: true,
+              scores: {},
+              kindnessDelta: 50,
+            },
+          },
+          {
+            room: 'user:u-2',
+            event: 'round:answer_result',
+            payload: {
+              roundId: 'r-1',
+              userId: 'u-2',
+              participantId: 'p-2',
+              correct: false,
+              scores: {},
+              kindnessDelta: 0,
+            },
+          },
+        ]);
+        expect(JSON.stringify(events)).not.toContain('free_text');
+        expect(shootout).toHaveBeenCalledWith('m-1', 'r-1', 'p-1');
+      });
+
+      it('the practice bot answers when the human finishes first, and never shoots', async () => {
+        prisma.gameParticipant.findMany.mockResolvedValue([humans[0]]);
+        prisma.gameParticipant.findFirst.mockResolvedValue({ id: 'bot-1' });
+        prisma.gameAnswer.findFirst.mockResolvedValue(null);
+        prisma.gameAnswer.findMany
+          .mockResolvedValueOnce([{ participant_id: 'p-1', is_correct: true }])
+          .mockResolvedValueOnce([
+            { participant_id: 'p-1', is_correct: true },
+            { participant_id: 'bot-1', is_correct: true },
+          ]);
+        const submit = jest
+          .spyOn(gateway.roundService, 'submitQ2Answer')
+          .mockResolvedValue({} as any);
+
+        await (gateway as any).handleDefenseProgress(
+          'm-1',
+          'r-1',
+          false,
+          'p-1',
+        );
+
+        expect(submit).toHaveBeenCalledWith(
+          'r-1',
+          'bot-1',
+          GameGateway.BOT_DEFENSE_ANSWER,
+        );
+        expect(events.map((e) => e.room)).toEqual(['user:u-1']);
+        expect(shootout).toHaveBeenCalledWith('m-1', 'r-1', 'p-1');
+      });
+
+      it('opening Q2 schedules the bot answer after 5 s', async () => {
+        prisma.gameParticipant.findFirst.mockResolvedValue({ id: 'bot-1' });
+        const timer = jest
+          .spyOn(gateway as any, 'setBotTimer')
+          .mockImplementation(() => undefined);
+
+        await (gateway as any).scheduleBotDefense('m-1', 'r-1');
+
+        expect(timer.mock.calls[0][2]).toBe(5000);
+      });
     });
   });
 });

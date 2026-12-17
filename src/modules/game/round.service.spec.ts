@@ -30,10 +30,12 @@ describe('RoundService', () => {
         findFirst: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findMany: jest.fn().mockResolvedValue([]),
       },
       gameParticipant: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
       },
       gameTeam: {
@@ -50,6 +52,7 @@ describe('RoundService', () => {
       },
       pointsLedger: {
         findFirst: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
       },
       pointRule: {
@@ -1168,6 +1171,180 @@ describe('RoundService', () => {
       expect(await service.getMatchTimers('match-cache')).toEqual(timers);
       expect(await service.getMatchTimers('match-cache')).toEqual(timers);
       expect(prisma.gameMatch.findUnique).toHaveBeenCalledTimes(1);
+    });
+  });
+  describe('Live-game gaps (D74, T-BE-043)', () => {
+    it('the practice bot adds the round amount to its team score, with no ledger row', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'round-q2',
+        match_id: 'match-1',
+        round_type: RoundType.Q2_DEFENSE,
+        phase: GameRoundPhase.ANSWER,
+        deadline_at: new Date(Date.now() + 40000),
+        match: {
+          school_id: 'school-1',
+          participants: [
+            { id: 'bot-1', user_id: null, team_id: 'team-b', is_bot: true },
+          ],
+          teams: [],
+        },
+      });
+      prisma.gameAnswer.findFirst.mockResolvedValue(null);
+      prisma.pointRule.findFirst.mockResolvedValue({ value_int: 50 });
+      prisma.gameTeam.findMany.mockResolvedValue([]);
+
+      const result = await service.submitQ2Answer(
+        'round-q2',
+        'bot-1',
+        'I would sit with Harold and tell them to stop.',
+      );
+
+      expect(result.kindnessDelta).toBe(50);
+      expect(prisma.gameTeam.update).toHaveBeenCalledWith({
+        where: { id: 'team-b' },
+        data: { score_kindness: { increment: 50 } },
+      });
+      expect(prisma.pointsLedger.create).not.toHaveBeenCalled();
+    });
+
+    it('an answer timeout saves one miss and reports timedOut', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'round-1',
+        match_id: 'match-1',
+        match: {
+          participants: [{ id: 'part-1', user_id: 'user-1', team_id: 't-1' }],
+        },
+      });
+      prisma.gameAnswer.findFirst.mockResolvedValueOnce(null);
+      prisma.gameTeam.findMany.mockResolvedValue([]);
+
+      const result = await service.recordAnswerTimeout('round-1', 'part-1');
+
+      expect(result).toMatchObject({
+        roundId: 'round-1',
+        userId: 'user-1',
+        participantId: 'part-1',
+        correct: false,
+        timedOut: true,
+      });
+      expect(prisma.gameAnswer.create).toHaveBeenCalledWith({
+        data: {
+          round_id: 'round-1',
+          participant_id: 'part-1',
+          option_index: null,
+          is_correct: false,
+          submitted_at: expect.any(Date),
+        },
+      });
+
+      prisma.gameAnswer.findFirst.mockResolvedValueOnce({ id: 'a-1' });
+      await service.recordAnswerTimeout('round-1', 'part-1');
+      expect(prisma.gameAnswer.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('a shootout timeout saves a missed shot under the same claim as a swipe', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'round-s',
+        match_id: 'match-1',
+        round_type: RoundType.Q4_FINALS,
+        buzz_winner_id: 'shooter-1',
+      });
+      prisma.gameTeam.findMany.mockResolvedValue([]);
+
+      const result = await service.timeoutShootout('round-s');
+
+      expect(result).toEqual({ made: false, xp: 0, teamScores: {} });
+      expect(prisma.gameRound.updateMany).toHaveBeenCalledWith({
+        where: { id: 'round-s', phase: GameRoundPhase.SHOOTOUT },
+        data: { phase: GameRoundPhase.COMPLETE },
+      });
+      expect(prisma.gameShootout.create).toHaveBeenCalledWith({
+        data: {
+          round_id: 'round-s',
+          shooter_participant_id: 'shooter-1',
+          made: false,
+          xp_awarded: 0,
+          multiplier: 3,
+        },
+      });
+    });
+
+    it('a shootout timeout does nothing when the swipe already claimed the shot', async () => {
+      prisma.gameRound.findUnique.mockResolvedValue({
+        id: 'round-s',
+        match_id: 'match-1',
+        round_type: RoundType.Q1_WARMUP,
+        buzz_winner_id: 'shooter-1',
+      });
+      prisma.gameRound.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      await expect(service.timeoutShootout('round-s')).resolves.toBeNull();
+      expect(prisma.gameShootout.create).not.toHaveBeenCalled();
+    });
+
+    it('match:finished lists each human with their own kindness for the match', async () => {
+      prisma.gameMatch.findUnique.mockResolvedValue({
+        id: 'match-p',
+        phase: MatchPhase.PLAYING,
+        teams: [
+          { id: 't-a', score_xp: 2, score_kindness: 100, score_baskets: 1 },
+          { id: 't-b', score_xp: 0, score_kindness: 50, score_baskets: 0 },
+        ],
+      });
+      prisma.gameMatch.update.mockResolvedValue({ id: 'match-p' });
+      prisma.gameParticipant.findMany.mockResolvedValue([
+        {
+          id: 'p-1',
+          user_id: 'u-1',
+          team_id: 't-a',
+          user: { nickname: 'Alex', avatar_url: 'a.png' },
+        },
+        {
+          id: 'p-2',
+          user_id: 'u-2',
+          team_id: 't-b',
+          user: { nickname: 'Casey', avatar_url: null },
+        },
+      ]);
+      prisma.gameRound.findMany.mockResolvedValue([{ id: 'r-1' }]);
+      prisma.pointsLedger.findMany.mockResolvedValue([
+        { user_id: 'u-1', kindness_amount: 50 },
+      ]);
+
+      const result = await service.finishMatch('match-p');
+
+      expect(prisma.gameParticipant.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { match_id: 'match-p', is_bot: false, user_id: { not: null } },
+        }),
+      );
+      expect(prisma.pointsLedger.findMany).toHaveBeenCalledWith({
+        where: {
+          source: PointsSource.GAME_KINDNESS,
+          ref_type: 'GameRound',
+          ref_id: { in: ['r-1'] },
+        },
+        select: { user_id: true, kindness_amount: true },
+      });
+      expect(result.kindness).toEqual({ 't-a': 100, 't-b': 50 });
+      expect(result.players).toEqual([
+        {
+          participantId: 'p-1',
+          userId: 'u-1',
+          nickname: 'Alex',
+          avatarUrl: 'a.png',
+          teamId: 't-a',
+          kindness: 50,
+        },
+        {
+          participantId: 'p-2',
+          userId: 'u-2',
+          nickname: 'Casey',
+          avatarUrl: null,
+          teamId: 't-b',
+          kindness: 0,
+        },
+      ]);
     });
   });
 });
