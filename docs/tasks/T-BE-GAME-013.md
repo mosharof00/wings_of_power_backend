@@ -1,6 +1,6 @@
 # T-BE-GAME-013 — Jersey numbers and intro order
 
-**Status:** not started
+**Status:** done (app side built in T-GAME-013; single-simulator practice check passed 2026-12-17; two-phone script still open)
 **Pair:** `wings_of_power_app/docs/game/tasks/T-GAME-013.md`
 **Phase:** 3
 **Depends on:** T-BE-GAME-011
@@ -52,3 +52,15 @@ Assign a jersey number when a match is seated, and emit one intro sequence befor
   - **Bug:** jersey numbers restart at 1 on each team (`matchmaking.service.ts:212, 230`). A 1v1 gives both players #1, a 5v5 has 1-5 twice, and practice gives the human and the bot both #1 (118, 126). The spec needs numbers unique within the match. `match:found` has no `jerseyNumber`.
   - The `jersey_number` column exists (`schema.prisma:828`), and the snapshot carries it (GW:1855, 1869).
   - 2026-12-15: the jersey half is done in T-BE-040 (unique numbers) and T-BE-042 (`match:found` carries `jerseyNumber`). Still open here: `match:intro` and the intro sequence.
+- **2026-12-17, implementation (D73):**
+  - REALTIME.md first: a `match:intro` row (`{ matchId, order[{ userId, nickname, jerseyNumber }], cardMs, deadlineAt, serverNow }`) and the snapshot's `playerIntro` field. The snapshot's existing `intro` field is the quarter intro card, so the player intro needed its own name.
+  - Gateway `startIntro(matchId, cardMs = 2000)`: loads the human seats (not bots, not left), sorts them by jersey, emits one `match:intro`, and on the match timer calls `startCountdown` after `cardMs × players`. With nobody to introduce, it goes straight to the countdown.
+    - Practice (`queue:join` SINGLE) and ready rooms (`match:start` / 20 s auto-start) now start with the intro.
+    - `startCountdown` clears the intro, so it's never replayed. The reconnect path no longer restarts a practice countdown while an intro is running. `finishAbandonedMatch` forgets the intro.
+    - Phase stays `COUNTDOWN` during the intro: no schema change, and numbers were already persisted (T-BE-040 / T-BE-042).
+  - **Bots are not introduced (D73)**, instead of the spec's "Teammate" nickname: the practice bot is the opponent, so that name reads wrong, and the app task allows skipping the bot.
+  - Tests:
+    - 5 gateway unit tests: jersey order and humans only; countdown only after the cards; 10 players give 1–10; nobody gives a straight countdown; the reconnect snapshot carries the intro only while it runs; the countdown ends it.
+    - e2e test 13 over real sockets: both phones get one identical intro (#1 Alex, #2 Casey) before `match:countdown`; a reconnect during the intro gets the same `playerIntro`; a reconnect after the countdown gets `null`.
+  - Validation: `yarn lint` ✅ · `yarn test` ✅ 342 · `yarn test:e2e` ✅ 31 (isolated DB) · `yarn build` ✅.
+  - Script items 1, 2 and 4 are covered by the tests. Item 3 (device script) waits for T-GAME-013. Item 5 (leaving mid-intro) isn't specially handled: the intro timer belongs to the match and keeps running, so the remaining phone still gets the countdown with the original numbers.

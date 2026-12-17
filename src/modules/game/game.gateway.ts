@@ -41,6 +41,18 @@ const QUARTERS = [
   RoundType.Q4_FINALS,
 ] as const;
 
+/** `match:intro` payload without `serverNow` (REALTIME.md, D73). */
+interface PlayerIntro {
+  matchId: string;
+  order: {
+    userId: string;
+    nickname: string | null;
+    jerseyNumber: number | null;
+  }[];
+  cardMs: number;
+  deadlineAt: string;
+}
+
 @WebSocketGateway({
   cors: { origin: '*' },
 })
@@ -76,6 +88,10 @@ export class GameGateway
   >();
   private queueSweep?: NodeJS.Timeout;
   private readonly countdownDeadlines = new Map<string, string>();
+  /** Running player intros (D73), so a reconnect can show the same order. */
+  private readonly playerIntros = new Map<string, PlayerIntro>();
+  /** How long each player's intro card shows (D73). */
+  static readonly INTRO_CARD_MS = 2000;
   private readonly timers: Map<string, NodeJS.Timeout> = new Map();
   public roundService: RoundService;
 
@@ -223,7 +239,8 @@ export class GameGateway
         if (
           snapshot.mode === MatchMode.SINGLE &&
           snapshot.phase === MatchPhase.COUNTDOWN &&
-          !this.countdownDeadlines.has(openParticipant.match_id)
+          !this.countdownDeadlines.has(openParticipant.match_id) &&
+          !this.playerIntros.has(openParticipant.match_id)
         ) {
           await this.startCountdown(openParticipant.match_id);
         }
@@ -345,6 +362,7 @@ export class GameGateway
   ): Promise<void> {
     this.clearTimer(matchId);
     this.clearBotTimer(matchId);
+    this.playerIntros.delete(matchId);
     clearTimeout(this.presenceTimers.get(matchId)?.timer);
     this.presenceTimers.delete(matchId);
     this.quarterSizes.delete(matchId);
@@ -529,7 +547,7 @@ export class GameGateway
       const snapshot = await this.getSnapshot(user.id, matchId);
       await client.join(`match:${matchId}`);
       client.emit('match:found', snapshot);
-      await this.startCountdown(matchId);
+      await this.startIntro(matchId);
       return;
     }
 
@@ -676,7 +694,71 @@ export class GameGateway
       where: { id: matchId, phase: MatchPhase.QUEUED },
       data: { phase: MatchPhase.COUNTDOWN },
     });
-    if (match.count === 1) await this.startCountdown(matchId);
+    if (match.count === 1) await this.startIntro(matchId);
+  }
+
+  /**
+   * Player intro (D73): one `match:intro` with the human players in jersey
+   * order, then the usual countdown once every card has shown.
+   */
+  async startIntro(
+    matchId: string,
+    cardMs: number = GameGateway.INTRO_CARD_MS,
+  ): Promise<void> {
+    const seats = await this.prisma.gameParticipant.findMany({
+      where: {
+        match_id: matchId,
+        is_bot: false,
+        user_id: { not: null },
+        left_at: null,
+      },
+      include: { user: { select: { nickname: true } } },
+    });
+    const order = seats
+      .map((seat) => ({
+        userId: seat.user_id!,
+        nickname: seat.user?.nickname ?? null,
+        jerseyNumber: seat.jersey_number ?? null,
+      }))
+      .sort(
+        (a, b) =>
+          (a.jerseyNumber ?? Number.MAX_SAFE_INTEGER) -
+          (b.jerseyNumber ?? Number.MAX_SAFE_INTEGER),
+      );
+    if (order.length === 0) {
+      await this.startCountdown(matchId);
+      return;
+    }
+
+    const durationMs = cardMs * order.length;
+    const intro: PlayerIntro = {
+      matchId,
+      order,
+      cardMs,
+      deadlineAt: new Date(Date.now() + durationMs).toISOString(),
+    };
+    this.playerIntros.set(matchId, intro);
+    this.server?.to(`match:${matchId}`).emit('match:intro', {
+      ...intro,
+      serverNow: new Date().toISOString(),
+    });
+
+    this.setTimer(
+      matchId,
+      setTimeout(() => {
+        this.playerIntros.delete(matchId);
+        void this.startCountdown(matchId).catch((error: unknown) =>
+          this.logger.error('Could not start the countdown', error),
+        );
+      }, durationMs),
+    );
+  }
+
+  /** The running intro for a snapshot, or null once its deadline passed. */
+  private activePlayerIntro(matchId: string) {
+    const intro = this.playerIntros.get(matchId);
+    if (!intro || Date.parse(intro.deadlineAt) <= Date.now()) return null;
+    return { ...intro, serverNow: new Date().toISOString() };
   }
 
   async startCountdown(
@@ -684,6 +766,7 @@ export class GameGateway
     durationMs: number = 3000,
   ): Promise<void> {
     const deadlineAt = new Date(Date.now() + durationMs).toISOString();
+    this.playerIntros.delete(matchId);
     this.countdownDeadlines.set(matchId, deadlineAt);
 
     if (this.server) {
@@ -2015,6 +2098,7 @@ export class GameGateway
         round?.phase === GameRoundPhase.INTRO
           ? this.roundIntro(round.round_type, round.deadline_at)
           : null,
+      playerIntro: this.activePlayerIntro(match.id),
       roundComplete: this.quarterResults.get(matchId) ?? null,
       buzzWinner: buzzer
         ? {

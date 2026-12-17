@@ -590,6 +590,108 @@ describe('GameGateway', () => {
     });
   });
 
+  describe('Player intro (D73, T-BE-GAME-013)', () => {
+    const seat = (userId: string, jersey: number | null, nickname: string) => ({
+      user_id: userId,
+      jersey_number: jersey,
+      user: { nickname },
+    });
+    const emitted = (event: string) =>
+      mockServer.emit.mock.calls.filter((call: any[]) => call[0] === event);
+
+    beforeEach(() => {
+      prisma.gameParticipant.findMany = jest.fn();
+      jest.spyOn(gateway, 'startCountdown').mockResolvedValue(undefined);
+    });
+
+    it('sends one match:intro in jersey order, humans only, then the countdown', async () => {
+      prisma.gameParticipant.findMany.mockResolvedValue([
+        seat('u-casey', 2, 'Casey'),
+        seat('u-alex', 1, 'Alex'),
+      ]);
+
+      await gateway.startIntro('m-1v1', 40);
+
+      expect(prisma.gameParticipant.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            match_id: 'm-1v1',
+            is_bot: false,
+            left_at: null,
+          }),
+        }),
+      );
+      const intros = emitted('match:intro');
+      expect(intros).toHaveLength(1);
+      const payload = intros[0][1];
+      expect(payload.order).toEqual([
+        { userId: 'u-alex', nickname: 'Alex', jerseyNumber: 1 },
+        { userId: 'u-casey', nickname: 'Casey', jerseyNumber: 2 },
+      ]);
+      expect(payload.cardMs).toBe(40);
+      expect(
+        Date.parse(payload.deadlineAt) - Date.parse(payload.serverNow),
+      ).toBeGreaterThanOrEqual(70);
+      expect(gateway.startCountdown).not.toHaveBeenCalled();
+
+      await new Promise((resolve) => setTimeout(resolve, 110));
+      expect(gateway.startCountdown).toHaveBeenCalledTimes(1);
+      expect(gateway.startCountdown).toHaveBeenCalledWith('m-1v1');
+    });
+
+    it('a 10-player match introduces numbers 1-10 once each', async () => {
+      prisma.gameParticipant.findMany.mockResolvedValue(
+        [7, 3, 10, 1, 5, 2, 9, 4, 8, 6].map((n) => seat(`u-${n}`, n, `P${n}`)),
+      );
+
+      await gateway.startIntro('m-5v5', 1000);
+
+      const order = emitted('match:intro')[0][1].order;
+      expect(order.map((o: any) => o.jerseyNumber)).toEqual([
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+      ]);
+      gateway.clearTimer('m-5v5');
+    });
+
+    it('goes straight to the countdown when there is nobody to introduce', async () => {
+      prisma.gameParticipant.findMany.mockResolvedValue([]);
+
+      await gateway.startIntro('m-empty');
+
+      expect(emitted('match:intro')).toHaveLength(0);
+      expect(gateway.startCountdown).toHaveBeenCalledWith('m-empty');
+    });
+
+    it('a reconnect snapshot gets the same intro only while it is running', async () => {
+      prisma.gameParticipant.findMany.mockResolvedValue([
+        seat('u-alex', 1, 'Alex'),
+      ]);
+      await gateway.startIntro('m-rc', 60);
+      const sent = emitted('match:intro')[0][1];
+
+      const during = (gateway as any).activePlayerIntro('m-rc');
+      expect(during.order).toEqual(sent.order);
+      expect(during.deadlineAt).toBe(sent.deadlineAt);
+
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect((gateway as any).activePlayerIntro('m-rc')).toBeNull();
+    });
+
+    it('starting the countdown ends the intro, so it is never replayed', async () => {
+      (gateway.startCountdown as jest.Mock).mockRestore();
+      prisma.gameParticipant.findMany.mockResolvedValue([
+        seat('u-alex', 1, 'Alex'),
+      ]);
+      await gateway.startIntro('m-cd', 5000);
+      expect((gateway as any).activePlayerIntro('m-cd')).not.toBeNull();
+
+      await gateway.startCountdown('m-cd', 5000);
+
+      expect((gateway as any).activePlayerIntro('m-cd')).toBeNull();
+      gateway.clearTimer('m-cd');
+    });
+  });
+
   describe('Pass, Q4 Vote, and Harmony (T-BE-GAME-012 Gateway Events)', () => {
     it('handlePass transfers answerer, emits buzz_winner and waiting events, and resets timer', async () => {
       const mockClient: any = {

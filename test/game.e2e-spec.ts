@@ -14,6 +14,7 @@ import {
   RoundType,
   UserStatus,
 } from 'prisma/generated/client';
+import { GameGateway } from '../src/modules/game/game.gateway';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { createTestApp, restoreSeed, TestAppContext } from './helpers/app';
 
@@ -977,5 +978,136 @@ describe('Game REST & Socket connect (e2e)', () => {
       expect(voteResult.tallies).toEqual({ 0: 3, 1: 2 });
       expect(voteResult.correct).toBe(true);
     });
+
+    it('13. Player intro (D73): both phones get one match:intro (#1, #2) before match:countdown; reconnect mid-intro gets the same order; after countdown no replay', async () => {
+      const hash = await bcrypt.hash('change-me', 10);
+      const players: any[] = [];
+      for (const [i, nickname] of ['Alex', 'Casey'].entries()) {
+        players.push(
+          await prisma.user.create({
+            data: {
+              username: `intro_${i}_${runId}`,
+              password_hash: hash,
+              role: Role.STUDENT,
+              status: UserStatus.ACTIVE,
+              nickname,
+              school_id: schoolId,
+            },
+          }),
+        );
+      }
+      const match = await prisma.gameMatch.create({
+        data: {
+          school_id: schoolId,
+          mode: MatchMode.ONE_V_ONE,
+          phase: MatchPhase.QUEUED,
+        },
+      });
+      for (const [i, label] of ['Team A', 'Team B'].entries()) {
+        const team = await prisma.gameTeam.create({
+          data: {
+            match_id: match.id,
+            label,
+            score_xp: 0,
+            score_kindness: 0,
+            score_baskets: 0,
+          },
+        });
+        await prisma.gameParticipant.create({
+          data: {
+            match_id: match.id,
+            team_id: team.id,
+            user_id: players[i].id,
+            is_bot: false,
+            jersey_number: i + 1,
+            is_connected: true,
+            power_used: false,
+          },
+        });
+      }
+
+      const sockets = [
+        await connectSocket(players[0]),
+        await connectSocket(players[1]),
+      ];
+      const events = sockets.map(() => [] as Array<[string, any]>);
+      sockets.forEach((s, i) => {
+        s.on('match:intro', (p) => events[i].push(['match:intro', p]));
+        s.on('match:countdown', (p) => events[i].push(['match:countdown', p]));
+      });
+      const countdownOn = (s: Socket) =>
+        new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('no match:countdown')),
+            8000,
+          );
+          s.once('match:countdown', () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+      const introOn0 = new Promise<any>((resolve) =>
+        sockets[0].once('match:intro', resolve),
+      );
+      const countdowns = Promise.all(sockets.map(countdownOn));
+
+      sockets[0].emit('match:start', { matchId: match.id });
+      const intro = await introOn0;
+
+      // Reconnect during the intro: the snapshot carries the same order.
+      const snapshotDuring = await new Promise<any>((resolve) => {
+        const token = jwtService.sign({
+          sub: players[0].id,
+          role: Role.STUDENT,
+        });
+        const s = io(serverUrl, {
+          auth: { token },
+          transports: ['websocket'],
+          reconnection: false,
+        });
+        testSockets.push(s);
+        s.once('match:snapshot', resolve);
+      });
+      expect(snapshotDuring.playerIntro?.order).toEqual(intro.order);
+      expect(snapshotDuring.playerIntro?.deadlineAt).toBe(intro.deadlineAt);
+
+      await countdowns;
+
+      for (const list of events) {
+        expect(list.map(([name]) => name)).toEqual([
+          'match:intro',
+          'match:countdown',
+        ]);
+        expect(list[0][1].order).toEqual(intro.order);
+      }
+      expect(intro.order).toEqual([
+        { userId: players[0].id, nickname: 'Alex', jerseyNumber: 1 },
+        { userId: players[1].id, nickname: 'Casey', jerseyNumber: 2 },
+      ]);
+      expect(intro.cardMs).toBe(GameGateway.INTRO_CARD_MS);
+
+      // Reconnect after the countdown started: no intro replay.
+      const snapshotAfter = await new Promise<any>((resolve) => {
+        const token = jwtService.sign({
+          sub: players[1].id,
+          role: Role.STUDENT,
+        });
+        const s = io(serverUrl, {
+          auth: { token },
+          transports: ['websocket'],
+          reconnection: false,
+        });
+        testSockets.push(s);
+        s.once('match:snapshot', resolve);
+      });
+      expect(snapshotAfter.playerIntro).toBeNull();
+
+      // Stop the match so it doesn't keep playing during later suites.
+      await prisma.gameMatch.update({
+        where: { id: match.id },
+        data: { phase: MatchPhase.FINISHED, finished_at: new Date() },
+      });
+      app.get(GameGateway).clearTimer(match.id);
+    }, 20000);
   });
 });
